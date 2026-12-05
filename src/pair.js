@@ -1,6 +1,7 @@
 import crv from "./curves.js";
 import applyFormat from "./format.js";
 import { cryptoErr, cbOk } from "./err.js";
+import { canonicalPqCurve, curveFromPqKey, generatePqPair } from "./pq/index.js";
 
 async function derivepriv(c, priv, seed, label) {
   for (let i = 0; i < 100; i++) {
@@ -27,6 +28,15 @@ async function derivepub(c, pt, seed, label) {
 async function pair(cb, opt) {
   try {
     opt = opt || {};
+    const pqCurve =
+      canonicalPqCurve(opt.curve) ||
+      (!opt.curve &&
+        ((opt.priv && curveFromPqKey(opt.priv)) ||
+          (opt.pub && curveFromPqKey(opt.pub))));
+    if (pqCurve) {
+      const out = await generatePqPair(pqCurve, opt);
+      return cbOk(cb, out);
+    }
     const curveName = opt.curve || "secp256k1";
     const c = crv(curveName);
     if (opt.curve && c.curve !== curveName && curveName !== "secp256r1") {

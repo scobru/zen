@@ -1,5 +1,6 @@
 import crv from "./curves.js";
 import { cryptoErr } from "./err.js";
+import { isPqCurve, isPqPriv, signPq } from "./pq/index.js";
 
 async function sign(data, pair, cb, opt) {
   try {
@@ -9,6 +10,10 @@ async function sign(data, pair, cb, opt) {
     }
     if (!pair || typeof pair === "function" || !pair.priv) {
       throw new Error("No signing key.");
+    }
+    if (isPqCurve(pair.curve) || isPqPriv(pair.priv)) {
+      const out = await signPq(data, pair, opt);
+      return crv().finalize(out, Object.assign({}, opt, { raw: true }), cb);
     }
     const c = crv(pair.curve);
     let msg, h;

@@ -1,24 +1,53 @@
 import crv from "./curves.js";
 import { cryptoErr } from "./err.js";
+import { isPqPub, isPqPriv, encapsulatePq } from "./pq/index.js";
 
 async function encrypt(data, pair, cb, opt) {
   try {
     opt = opt || {};
+    if (data === undefined) {
+      throw new Error("`undefined` not allowed.");
+    }
     const c = crv((pair && typeof pair === "object" && pair.curve) || "secp256k1");
+    const targetPub =
+      pair && typeof pair === "object" ? (!pair.priv && pair.pub) : pair;
+    if (isPqPub(targetPub)) {
+      const { secret: kemSecret, capsule } = await encapsulatePq(targetPub);
+      const message =
+        typeof data === "string" ? data : await c.shim.stringify(data);
+      const rand = { s: c.shim.random(9), iv: c.shim.random(15) };
+      const aes = await c.aeskey(kemSecret, rand.s, opt);
+      const ct = await c.shim.subtle.encrypt(
+        {
+          name: opt.name || "AES-GCM",
+          iv: new Uint8Array(rand.iv),
+        },
+        aes,
+        new c.shim.TextEncoder().encode(message),
+      );
+      const innerOut =
+        c.base62.bufToB62Ct(new Uint8Array(ct)) +
+        "." +
+        c.base62.bufToB62Fixed(rand.iv, c.base62.IV_B62_LEN) +
+        "." +
+        c.base62.bufToB62Fixed(rand.s, c.base62.S_B62_LEN);
+      return c.finalize(
+        "zenc1/" + capsule + ":" + innerOut,
+        Object.assign({}, opt, { raw: true }),
+        cb,
+      );
+    }
     // Normalize pair.priv to canonical base62 so that different format
     // representations of the same scalar (zen, evm) produce the same key.
-    // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF).
+    // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF or PQ priv).
     const rawKey = (pair && pair.priv) || pair;
     let key = rawKey;
-    if (pair && pair.priv) {
+    if (pair && pair.priv && !isPqPriv(pair.priv)) {
       try {
         key = c.scalarToString(c.parseScalar(pair.priv, "Encryption key"));
       } catch (_) {
         key = pair.priv;
       }
-    }
-    if (data === undefined) {
-      throw new Error("`undefined` not allowed.");
     }
     if (!key) {
       throw new Error("No encryption key.");

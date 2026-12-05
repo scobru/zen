@@ -1864,12 +1864,85 @@ defmod('./src/settings.js', function(module, exp){
   // Encrypted:          <ct_b62>.<iv_b62_21>.<s_b62_13>
   const _SIG_HEAD = /^[0-9A-Za-z]{86}[01]/;
   const _B62_PART = /^[A-Za-z0-9]+$/;
+  const _B64U_PART = /^[A-Za-z0-9_-]+$/;
+  const _PQ_PUB_PART = /^[A-Za-z0-9._-]+$/;
   const IV_B62_LEN = 21;
   const S_B62_LEN  = 13;
+
+  function _parseZpqHead(t) {
+    if (typeof t !== "string") return null;
+    if (!t.startsWith("zpq1/hybrid/") && !t.startsWith("zpq1/ml-dsa-65/")) {
+      return null;
+    }
+    const ci = t.indexOf(":");
+    if (ci === -1) return null;
+    const head = t.slice(0, ci);
+    const msgB62 = t.slice(ci + 1);
+    if (!msgB62 || !_B62_PART.test(msgB62)) return null;
+    const parts = head.split("/");
+    if (parts[1] === "hybrid") {
+      if (parts.length !== 5) return null;
+      const [, , secpSigV, dsaSig, pub] = parts;
+      if (!_SIG_HEAD.test(secpSigV) || secpSigV.length !== 87) return null;
+      if (!dsaSig || !_B64U_PART.test(dsaSig)) return null;
+      if (pub && !_PQ_PUB_PART.test(pub)) return null;
+      return {
+        c: "hybrid",
+        s: secpSigV + "/" + dsaSig + "/" + pub,
+        v: parseInt(secpSigV[86], 10),
+        msgB62,
+      };
+    }
+    if (parts[1] === "ml-dsa-65") {
+      if (parts.length !== 4) return null;
+      const [, , dsaSig, pub] = parts;
+      if (!dsaSig || !_B64U_PART.test(dsaSig)) return null;
+      if (pub && !_PQ_PUB_PART.test(pub)) return null;
+      return {
+        c: "ml-dsa-65",
+        s: dsaSig + "/" + pub,
+        v: 0,
+        msgB62,
+      };
+    }
+    return null;
+  }
+
+  function _parseZenc1(t) {
+    if (typeof t !== "string" || !t.startsWith("zenc1/zkem1/")) return null;
+    const ci = t.indexOf(":");
+    if (ci === -1) return null;
+    const capsule = t.slice(6, ci);
+    const cparts = capsule.split("/");
+    if (cparts[1] === "hybrid") {
+      if (cparts.length !== 4 || !cparts[2] || !cparts[3]) return null;
+    } else if (cparts[1] === "ml-kem-768") {
+      if (cparts.length !== 3 || !cparts[2]) return null;
+    } else {
+      return null;
+    }
+    const inner = t.slice(ci + 1);
+    const dparts = inner.split(".");
+    if (
+      dparts.length === 3 &&
+      dparts[0].length > 0 &&
+      dparts[1].length === IV_B62_LEN &&
+      dparts[2].length === S_B62_LEN &&
+      _B62_PART.test(dparts[0]) &&
+      _B62_PART.test(dparts[1]) &&
+      _B62_PART.test(dparts[2])
+    ) {
+      return { _enc: "zenc1", capsule, ct: dparts[0], iv: dparts[1], s: dparts[2] };
+    }
+    return null;
+  }
 
   settings.check = function (t) {
     if (typeof t !== "string") {
       return false;
+    }
+    if (_parseZpqHead(t) || _parseZenc1(t)) {
+      return true;
     }
     // Signed: check first (must come before encrypted check)
     if (t.length >= 88 && _SIG_HEAD.test(t) && (t[87] === ":" || t[87] === "/")) {
@@ -1895,9 +1968,17 @@ defmod('./src/settings.js', function(module, exp){
     if (typeof t !== "string") {
       return t;
     }
+    const decodeMsg = (b62) => new TextDecoder().decode(base62.b62CtToBuf(b62));
+    const zpq = _parseZpqHead(t);
+    if (zpq) {
+      return { c: zpq.c, s: zpq.s, v: zpq.v, m: decodeMsg(zpq.msgB62) };
+    }
+    const zenc = _parseZenc1(t);
+    if (zenc) {
+      return zenc;
+    }
     // Signed: check first
     if (t.length >= 88 && _SIG_HEAD.test(t)) {
-      const decodeMsg = (b62) => new TextDecoder().decode(base62.b62CtToBuf(b62));
       if (t[87] === ":") {
         // secp256k1: message is base62-encoded
         return { s: t.slice(0, 86), v: parseInt(t[86]), m: decodeMsg(t.slice(88)) };
@@ -2830,9 +2911,1063 @@ defmod('./src/curves.js', function(module, exp){
   exp.default = crv;
 });
 
+defmod('./src/pq/vendor.js', function(module, exp){
+  var __zenPQ=(()=>{var ze=Object.defineProperty;var un=Object.getOwnPropertyDescriptor;var an=Object.getOwnPropertyNames;var pn=Object.prototype.hasOwnProperty;var ln=(e,t,n)=>t in e?ze(e,t,{enumerable:!0,configurable:!0,writable:!0,value:n}):e[t]=n;var dn=(e,t)=>{for(var n in t)ze(e,n,{get:t[n],enumerable:!0})},yn=(e,t,n,o)=>{if(t&&typeof t=="object"||typeof t=="function")for(let r of an(t))!pn.call(e,r)&&r!==n&&ze(e,r,{get:()=>t[r],enumerable:!(o=un(t,r))||o.enumerable});return e};var hn=e=>yn(ze({},"__esModule",{value:!0}),e);var re=(e,t,n)=>ln(e,typeof t!="symbol"?t+"":t,n);var io={};dn(io,{ml_dsa65:()=>rn,ml_kem768:()=>Jt});var ve=BigInt(4294967295),kt=BigInt(32);function gn(e,t=!1){return t?{h:Number(e&ve),l:Number(e>>kt&ve)}:{h:Number(e>>kt&ve)|0,l:Number(e&ve)|0}}function Bt(e,t=!1){let n=e.length,o=new Uint32Array(n),r=new Uint32Array(n);for(let s=0;s<n;s++){let{h:c,l:u}=gn(e[s],t);[o[s],r[s]]=[c,u]}return[o,r]}function De(e){return e instanceof Uint8Array||ArrayBuffer.isView(e)&&e.constructor.name==="Uint8Array"&&"BYTES_PER_ELEMENT"in e&&e.BYTES_PER_ELEMENT===1}var Ge=e=>e?`"${e}" `:"";function te(e,t=""){if(typeof e!="number")throw new TypeError(Ge(t)+"expected number, got "+typeof e);if(!Number.isSafeInteger(e)||e<0)throw new RangeError(Ge(t)+"expected integer >= 0, got "+e);return e}function Lt(e,t=""){if(typeof e!="boolean")throw new TypeError(Ge(t)+"expected boolean, got type="+typeof e);return e}function F(e,t,n=""){if(De(e)&&(t===void 0||e.length===t))return e;t!==void 0&&te(t,"length");let o=De(e),r=t!==void 0?` of length ${t}`:"",s=o?`length=${e.length}`:`type=${typeof e}`,c=Ge(n)+"expected Uint8Array"+r+", got "+s;throw o?new RangeError(c):new TypeError(c)}function jt(e){if(typeof e!="function"||typeof e.create!="function")throw new TypeError("expected hash wrapped by utils.createHasher");if(te(e.outputLen),te(e.blockLen),e.outputLen<1||e.blockLen<1)throw new Error("hash blockLen / outputLen must be >= 1")}var xn=(e,t)=>{if(e===null||typeof e!="object"||Array.isArray(e))throw new TypeError((t==="object"?"":`"${t}" `)+"expected object, got type="+typeof e)},_t=(e,t)=>{xn(e,t);let n=Object.getPrototypeOf(e);if(n!==Object.prototype&&n!==null)throw new TypeError(`"${t}" expected plain object`);if(Object.hasOwn(e,"__proto__"))throw new TypeError(`"${t}.__proto__" is not allowed`)};function tt(e,t=!0){if(e.destroyed)throw new Error("hash was destroyed");if(t&&e.finished)throw new Error("digest() was already called")}function St(e,t){F(e,void 0,"output");let n=t.outputLen;if(!(e.length>=n))throw new RangeError('"output" expected length >= '+n)}function Ie(e){return new Uint32Array(e.buffer,e.byteOffset,Math.floor(e.byteLength/4))}function nt(...e){for(let t=0;t<e.length;t++)e[t].fill(0)}var Ut=new Uint8Array(new Uint32Array([287454020]).buffer)[0]===68;function wn(e){return e<<24&4278190080|e<<8&16711680|e>>>8&65280|e>>>24&255}function bn(e){for(let t=0;t<e.length;t++)e[t]=wn(e[t]);return e}var Ue=Ut?e=>e:bn,mn=typeof Uint8Array.from([]).toHex=="function"&&typeof Uint8Array.fromHex=="function",Tn=Array.from({length:256},(e,t)=>t.toString(16).padStart(2,"0"));function Mt(e){if(F(e),mn)return e.toHex();let t="";for(let n=0;n<e.length;n++)t+=Tn[e[n]];return t}function ot(...e){let t=0;for(let o=0;o<e.length;o++){let r=e[o];F(r),t+=r.length}let n=new Uint8Array(t);for(let o=0,r=0;o<e.length;o++){let s=e[o];n.set(s,r),r+=s.length}return n}function rt(e,t,n="opts"){return _t(e,"defaults"),t!==void 0&&_t(t,n),Object.assign(Object.create(null),e,t)}function st(e,t={}){if(typeof e!="function")throw new TypeError('"hashCons" expected function, got type='+typeof e);t=rt({},t,"info");let n=(r,s)=>e(s).update(r).digest(),o=e(void 0);return n.outputLen=o.outputLen,n.blockLen=o.blockLen,n.canXOF=o.canXOF,n.create=r=>e(r),Object.assign(n,t),Object.freeze(n)}function It(e=32){te(e,"bytesLength");let t=typeof globalThis=="object"?globalThis.crypto:null;if(typeof t?.getRandomValues!="function")throw new Error("crypto.getRandomValues must be defined");if(e>65536)throw new RangeError(`"bytesLength" expected <= 65536, got ${e}`);return t.getRandomValues(new Uint8Array(e))}var Ne=e=>({oid:Uint8Array.from([6,9,96,134,72,1,101,3,4,2,e])});var En=BigInt(0),Ke=BigInt(1),An=BigInt(2),On=BigInt(7),kn=BigInt(256),Bn=BigInt(113),Rt=[],$t=[],Ht=[];for(let e=0,t=Ke,n=1,o=0;e<24;e++){[n,o]=[o,(2*n+3*o)%5],Rt.push(2*(5*o+n)),$t.push((e+1)*(e+2)/2%64);let r=En;for(let s=0;s<7;s++)t=(t<<Ke^(t>>On)*Bn)%kn,t&An&&(r^=Ke<<(Ke<<BigInt(s))-Ke);Ht.push(r)}var Ct=Bt(Ht,!0),_n=Ct[0],Ln=Ct[1],jn=(e,t,n)=>e<<n|t>>>32-n,Sn=(e,t,n)=>t<<n|e>>>32-n,Un=(e,t,n)=>t<<n-32|e>>>64-n,Mn=(e,t,n)=>e<<n-32|t>>>64-n,Nt=(e,t,n)=>n>32?Un(e,t,n):jn(e,t,n),Kt=(e,t,n)=>n>32?Mn(e,t,n):Sn(e,t,n),Me=new Uint32Array(10);function In(e,t=24){if(!(e instanceof Uint32Array))throw new TypeError('"s" expected Uint32Array(50), got type='+typeof e);if(e.length!==50)throw new RangeError('"s" expected Uint32Array(50), got length='+e.length);if(te(t,"rounds"),t<1||t>24)throw new Error('"rounds" expected integer 1..24');for(let n=24-t;n<24;n++){for(let s=0;s<10;s++)Me[s]=e[s]^e[s+10]^e[s+20]^e[s+30]^e[s+40];for(let s=0;s<10;s+=2){let c=(s+8)%10,u=(s+2)%10,a=Me[u],y=Me[u+1],M=Nt(a,y,1)^Me[c],O=Kt(a,y,1)^Me[c+1];for(let P=0;P<50;P+=10)e[s+P]^=M,e[s+P+1]^=O}let o=e[2],r=e[3];for(let s=0;s<24;s++){let c=$t[s],u=Nt(o,r,c),a=Kt(o,r,c),y=Rt[s];o=e[y],r=e[y+1],e[y]=u,e[y+1]=a}for(let s=0;s<50;s+=10){let c=e[s],u=e[s+1],a=e[s+2],y=e[s+3];e[s]^=~e[s+2]&e[s+4],e[s+1]^=~e[s+3]&e[s+5],e[s+2]^=~e[s+4]&e[s+6],e[s+3]^=~e[s+5]&e[s+7],e[s+4]^=~e[s+6]&e[s+8],e[s+5]^=~e[s+7]&e[s+9],e[s+6]^=~e[s+8]&c,e[s+7]^=~e[s+9]&u,e[s+8]^=~c&a,e[s+9]^=~u&y}e[0]^=_n[n],e[1]^=Ln[n]}nt(Me)}var Xe=class e{constructor(t,n,o,r=!1,s=24){re(this,"state");re(this,"pos",0);re(this,"posOut",0);re(this,"finished",!1);re(this,"state32");re(this,"destroyed",!1);re(this,"blockLen");re(this,"suffix");re(this,"outputLen");re(this,"canXOF");re(this,"enableXOF",!1);re(this,"rounds");if(te(t,"blockLen"),te(n,"suffix"),te(s,"rounds"),Lt(r,"enableXOF"),this.blockLen=t,this.suffix=n,this.outputLen=o,this.enableXOF=r,this.canXOF=r,this.rounds=s,te(o,"outputLen"),!(0<t&&t<200))throw new Error('"blockLen" must be 1..199');this.state=new Uint8Array(200),this.state32=Ie(this.state)}clone(){return this._cloneInto()}keccak(){Ue(this.state32),In(this.state32,this.rounds),Ue(this.state32),this.posOut=0,this.pos=0}update(t){tt(this),F(t);let{blockLen:n,state:o,state32:r}=this,s=t.length,c=n%4===0&&t.byteOffset%4===0,u=n/4,a=c&&s>=n?Ie(t):void 0;for(let y=0;y<s;){if(a!==void 0&&this.pos===0&&y%4===0&&s-y>=n){for(let O=0,P=y/4;O<u;O++)r[O]^=a[P+O];y+=n,this.pos=n,this.keccak();continue}let M=Math.min(n-this.pos,s-y);for(let O=0;O<M;O++)o[this.pos++]^=t[y++];this.pos===n&&this.keccak()}return this}finish(){if(this.finished)return;this.finished=!0;let{state:t,suffix:n,pos:o,blockLen:r}=this;t[o]^=n,(n&128)!==0&&o===r-1&&this.keccak(),t[r-1]^=128,this.keccak()}writeInto(t){tt(this,!1),F(t),this.finish();let n=this.state,{blockLen:o}=this;for(let r=0,s=t.length;r<s;){this.posOut>=o&&this.keccak();let c=Math.min(o-this.posOut,s-r);t.set(n.subarray(this.posOut,this.posOut+c),r),this.posOut+=c,r+=c}return t}xofInto(t){if(!this.enableXOF)throw new Error("XOF is not enabled");return this.writeInto(t)}xof(t){return te(t),this.xofInto(new Uint8Array(t))}digestInto(t){if(St(t,this),this.finished)throw new Error("digest() was already called");this.writeInto(t.length===this.outputLen?t:t.subarray(0,this.outputLen)),this.destroy()}digest(){let t=new Uint8Array(this.outputLen);return this.digestInto(t),t}destroy(){this.destroyed=!0,nt(this.state)}_cloneInto(t){let{blockLen:n,suffix:o,outputLen:r,rounds:s,enableXOF:c}=this;return t||(t=new e(n,o,r,c,s)),t.blockLen=n,t.state32.set(this.state32),t.pos=this.pos,t.posOut=this.posOut,t.finished=this.finished,t.rounds=s,t.suffix=o,t.outputLen=r,t.enableXOF=c,t.canXOF=this.canXOF,t.destroyed=this.destroyed,t}},Pt=(e,t,n,o={})=>st(()=>new Xe(t,e,n),o);var Ft=Pt(6,136,32,Ne(8));var zt=Pt(6,72,64,Ne(10));var vt=(e,t,n,o={})=>st((r={})=>(r=rt({},r),new Xe(t,e,r.dkLen===void 0?n:r.dkLen,!0)),o),Dt=vt(31,168,16,Ne(11)),V=vt(31,136,32,Ne(12));function ct(e,t="object"){if(e===null||typeof e!="object"||Array.isArray(e))throw new TypeError(t==="object"?"expected valid options object":`"${t}" expected object, got type=${typeof e}`);return e}var Nn=e=>e?`"${e}" `:"";function Gt(e,t=""){if(typeof e!="boolean")throw new TypeError(Nn(t)+"expected boolean, got type="+typeof e);return e}function Xt(e,t={},n={},o="object"){ct(e,o),ct(t,"fields"),ct(n,"optFields");function r(c,u,a){let y=o==="object"?`param "${String(c)}"`:`"${o}.${String(c)}"`,M=e[c];if(!Object.hasOwn(e,c)&&(a?M!==void 0:u!=="function"))throw new TypeError(`${y} is invalid: expected own property`);if(a&&M===void 0)return;let O=typeof M;if(O!==u||M===null)throw new TypeError(`${y} is invalid: expected ${u}, got ${O}`)}let s=(c,u)=>Object.entries(c).forEach(([a,y])=>r(a,y,u));s(t,!1),s(n,!0)}function Re(e,t="n"){if(typeof e!="number")throw new TypeError(`wrong u32 integer "${t}": expected number, got type=${typeof e}`);if(!Number.isSafeInteger(e)||e<0||e>4294967295)throw new RangeError(`wrong u32 integer "${t}": expected 0..4294967295, got ${e}`);return e}function Vt(e){return Re(e,"x"),(e&e-1)===0&&e!==0}function it(e,t){if(Re(e),typeof t!="number")throw new TypeError('"bits" expected number, got type='+typeof t);if(!Number.isSafeInteger(t)||t<0||t>32)throw new Error(`expected integer 0 <= bits <= 32, got ${t}`);let n=0;for(let o=0;o<t;o++,e>>>=1)n=n<<1|e&1;return n>>>0}function Zt(e){return Re(e),31-Math.clz32(e)}function Yt(e){if(!e||typeof e!="object"||typeof e.length!="number")throw new TypeError('"values" expected array-like, got type='+typeof e);let t=e.length;if(!Vt(t))throw new Error("expected positive power-of-two length, got "+t);let n=Zt(t);for(let o=0;o<t;o++){let r=it(o,n);if(o<r){let s=e[o];e[o]=e[r],e[r]=s}}return e}var ft=(e,t)=>{Xt(t,{N:"number",roots:"object",dit:"boolean"},{invertButterflies:"boolean",skipStages:"number",brp:"boolean"},"coreOpts");let{N:n,roots:o,dit:r,invertButterflies:s=!1,skipStages:c=0,brp:u=!0}=t;Re(n,"coreOpts.N");let a=Zt(n);if(!Vt(n))throw new Error("FFT: Polynomial size should be power of two");Re(c,"coreOpts.skipStages");let y=a===0?0:a-1;if(c>y)throw new Error(`FFT: wrong skipStages: expected 0 <= skipStages <= ${y}`);if(o.length!==n)throw new Error(`FFT: wrong roots length: expected ${n}, got ${o.length}`);let M=r!==s;return O=>{if(O.length!==n)throw new Error("FFT: wrong Polynomial length");r&&u&&Yt(O);for(let P=0,B=1;P<a-c;P++){let _=r?P+1+c:a-P,L=1<<_,U=L>>1,j=n>>_;for(let I=0;I<n;I+=L)for(let i=0,d=B++;i<U;i++){let x=s?r?n-d:d:i*j,k=I+i,b=I+i+U,m=o[x],A=O[b],N=O[k];if(M){let T=e.mul(A,m);O[k]=e.add(N,T),O[b]=e.sub(N,T)}else s?(O[k]=e.add(A,N),O[b]=e.mul(e.sub(A,N),m)):(O[k]=e.add(N,A),O[b]=e.mul(e.sub(N,A),m))}}return!r&&u&&Yt(O),O}};var D=F;var Be=It;function Kn(e,t,n=()=>{}){if(!Array.isArray(e))throw new TypeError(`"${t}" expected array, got type=${typeof e}`);for(let o=0;o<e.length;o++)n(e[o],`${t}[${o}]`);return e}function Rn(e,t="object"){if(e===null||typeof e!="object"||Array.isArray(e))throw new TypeError(t==="object"?"expected valid options object":`"${t}" expected object, got type=${typeof e}`);return e}function de(e,t){if(e=F(e),t=F(t),e.length!==t.length)return!1;let n=0;for(let o=0;o<e.length;o++)n|=e[o]^t[o];return n===0}function ut(e){return new Uint8Array(F(e))}function $n(e){if(De(e))throw new TypeError('"opts" expected object, got Uint8Array');Rn(e,"opts");let t=Object.getPrototypeOf(e);if(t!==null&&t!==Object.prototype)throw new TypeError('"opts" expected a plain object')}var Hn=Object.freeze(["context"]),Cn=Object.freeze(["context","extraEntropy"]);function Ye(e,t){$n(e);let n=Object.assign(Object.create(null),e);for(let[o,r]of Object.entries(n))if(r!==void 0&&!t.includes(o))throw new TypeError('unexpected option "'+String(o)+'"; expected one of: '+t.join(", "));return Object.freeze(n)}function at(e,t=Hn){let n=Ye(e,t);return n.context!==void 0&&F(n.context,void 0,"opts.context"),n}function Ve(e,t=Cn){let n=Ye(e,t);return n.context!==void 0&&F(n.context,void 0,"opts.context"),n.extraEntropy!==!1&&n.extraEntropy!==void 0&&F(n.extraEntropy,void 0,"opts.extraEntropy"),n}function ye(e,...t){let n=r=>typeof r=="number"?r:r.bytesLen,o=t.reduce((r,s)=>r+n(s),0);return{bytesLen:o,encode:r=>{let s=new Uint8Array(o);for(let c=0,u=0;c<t.length;c++){let a=t[c],y=n(a),M=typeof a=="number"?r[c]:a.encode(r[c]);F(M,y,e),s.set(M,u),typeof a!="number"&&M.fill(0),u+=y}return s},decode:r=>{F(r,o,e);let s=[];for(let c of t){let u=n(c),a=r.subarray(0,u);s.push(typeof c=="number"?a:c.decode(a)),r=r.subarray(u)}return s}}}function ue(e,t){let n=e,o=t*n.bytesLen;return{bytesLen:o,encode:r=>{let s=Kn(r,"u");if(s.length!==t)throw new RangeError(`vecCoder.encode: wrong length=${s.length}. Expected: ${t}`);let c=new Uint8Array(o);for(let u=0,a=0;u<s.length;u++){let y=n.encode(s[u]);c.set(y,a),y.fill(0),a+=y.length}return c},decode:r=>{F(r,o);let s=[];for(let c=0;c<r.length;c+=n.bytesLen)s.push(n.decode(r.subarray(c,c+n.bytesLen)));return s}}}function S(...e){for(let t of e)if(Array.isArray(t))for(let n of t)n.fill(0);else t.fill(0)}function Ze(e){if(te(e,"bits"),e>32)throw new RangeError('"bits" expected <= 32, got '+e);return e===32?4294967295:~(-1<<e)>>>0}var qt=Uint8Array.of();function pt(e,t=qt){if(F(e,void 0,"msg"),F(t,void 0,"ctx"),t.length>255)throw new RangeError("context should be 255 bytes or less");return ot(new Uint8Array([0,t.length]),t,e)}var Pn=Uint8Array.from([6,9,96,134,72,1,101,3,4,2]),Fn={"060960864801650304020b":32,"060960864801650304020c":64};function lt(e,t=0){if(typeof e!="function"||typeof e.create!="function")throw new TypeError('"hash" expected hash function, got type='+typeof e);jt(e),te(t,"requiredStrength");let n=e.oid;if(F(n,void 0,"hash.oid"),!de(n.subarray(0,10),Pn))throw new Error('"hash.oid" is invalid: expected NIST hash');let o=Fn[Mt(n)];if(o!==void 0&&e.outputLen!==o)throw new Error("Pre-hash XOF output length must be "+o+" bytes for this OID, got: "+e.outputLen);let r=e.outputLen*8/2;if(t>r)throw new Error("Pre-hash security strength too low: "+r+", required: "+t)}function dt(e,t,n=qt){if(lt(e),F(t,void 0,"msg"),F(n,void 0,"ctx"),n.length>255)throw new RangeError("context should be 255 bytes or less");let o=e(t);return ot(new Uint8Array([1,n.length]),n,e.oid,o)}var qe=e=>{let{newPoly:t,N:n,Q:o,F:r,ROOT_OF_UNITY:s,brvBits:c,isKyber:u}=e,a=(i,d=o)=>{let x=i%d|0;return(x>=0?x|0:d+x|0)|0},y=(i,d=o)=>{let x=a(i,d)|0;return(x>d>>1?x-d|0:x)|0};function M(){let i=t(n);for(let d=0;d<n;d++){let x=it(d,c),k=BigInt(s)**BigInt(x)%BigInt(o);i[d]=Number(k)|0}return i}let O=M(),P=i=>{throw new Error("not implemented")},B=u?{add:(i,d)=>{let x=i+d|0;return x>=o?x-o|0:x},sub:(i,d)=>{let x=i-d|0;return x<0?x+o|0:x},mul:(i,d)=>a((i|0)*(d|0))|0,inv:P}:{add:(i,d)=>a((i|0)+(d|0))|0,sub:(i,d)=>a((i|0)-(d|0))|0,mul:(i,d)=>a((i|0)*(d|0))|0,inv:P},_={N:n,roots:O,invertButterflies:!0,skipStages:u?1:0,brp:!1},L=ft(B,{dit:!1,..._}),U=ft(B,{dit:!0,..._}),j={encode:i=>L(i),decode:i=>{U(i);for(let d=0;d<i.length;d++)i[d]=a(r*i[d]);return i}};return{mod:a,smod:y,nttZetas:O,NTT:{encode:i=>j.encode(i),decode:i=>j.decode(i)},bitsCoder:(i,d)=>{for(let b=0,m=0;b<n;b++)m+=i,m>32&&Ze(m),m%=8;let x=Ze(i),k=i*(n/8);return{bytesLen:k,encode:b=>{let m=b,A=new Uint8Array(k);for(let N=0,T=0,G=0,oe=0;N<m.length;N++)for(T|=(d.encode(m[N])&x)<<G,G+=i;G>=8;G-=8,T>>=8)A[oe++]=T&255;return A},decode:b=>{let m=t(n);for(let A=0,N=0,T=0,G=0;A<b.length;A++)for(N|=b[A]<<T,T+=8;T>=i;T-=i,N>>=i)m[G++]=d.decode(N&x);return m}}}}},Wt=e=>(t,n)=>{n||(n=e.blockLen);let o=new Uint8Array(t.length+2);o.set(t);let r=t.length,s=new Uint8Array(n),c=e.create({}),u=0,a=0;return{stats:()=>({calls:u,xofs:a}),get:(y,M)=>(o[r+0]=y,o[r+1]=M,c.destroy(),c=e.create({}).update(o),u++,()=>(a++,c.xofInto(s))),clean:()=>{c.destroy(),S(s,o)}}},We=Wt(Dt),Qt=Wt(V);var ee=256,J=3329,zn=3303,vn=17,ne=qe({N:ee,Q:J,F:zn,ROOT_OF_UNITY:vn,newPoly:e=>new Uint16Array(e),brvBits:7,isKyber:!0}),Dn=Object.freeze({512:Object.freeze({N:ee,Q:J,K:2,ETA1:3,ETA2:2,du:10,dv:4,RBGstrength:128}),768:Object.freeze({N:ee,Q:J,K:3,ETA1:2,ETA2:2,du:10,dv:4,RBGstrength:192}),1024:Object.freeze({N:ee,Q:J,K:4,ETA1:2,ETA2:2,du:11,dv:5,RBGstrength:256})}),Gn=e=>{if(e>=12)return{encode:n=>n,decode:n=>n>=J?n-J:n};let t=2**(e-1);return{encode:n=>((n<<e)+J/2)/J,decode:n=>n*J+t>>>e}},Xn=e=>ne.bitsCoder(e,e===12?{encode:t=>t,decode:t=>t>=J?t-J:t}:{encode:t=>t,decode:t=>t}),$e=e=>e===12?Xn(12):ne.bitsCoder(e,Gn(e));function _e(e,t){let n=e,o=t;for(let r=0;r<ee;r++){let s=n[r]+o[r];n[r]=s>=J?s-J:s}}function Yn(e,t){let n=e,o=t;for(let r=0;r<ee;r++){let s=n[r]-o[r];n[r]=s<0?s+J:s}}function Vn(e,t,n,o,r){let s=ne.mod(ne.mod(t*o)*r+e*n),c=ne.mod(e*o+t*n);return{c0:s,c1:c}}function Qe(e,t){let n=e,o=t;for(let r=0;r<ee/2;r++){let s=ne.nttZetas[64+(r>>1)];r&1&&(s=-s);let{c0:c,c1:u}=Vn(n[2*r+0],n[2*r+1],o[2*r+0],o[2*r+1],s);n[2*r+0]=c,n[2*r+1]=u}return n}function yt(e){let t=e,n=new Uint16Array(ee);for(let o=0;o<ee;){let r=t();if(r.length%3)throw new Error("SampleNTT: unaligned block");for(let s=0;o<ee&&s+3<=r.length;s+=3){let c=(r[s+0]>>0|r[s+1]<<8)&4095,u=(r[s+1]>>4|r[s+2]<<4)&4095;c<J&&(n[o++]=c),o<ee&&u<J&&(n[o++]=u)}}return n}var Zn=(e,t)=>{let n=new Uint16Array(ee),o=Ie(e);Ue(o);let r=0;for(let s=0,c=0,u=0,a=0;s<o.length;s++){let y=o[s];for(let M=0;M<32;M++)u+=y&1,y>>=1,r+=1,r===t?(a=u,u=0):r===2*t&&(n[c++]=ne.mod(a-u),u=0,r=0)}if(Ue(o),r)throw new Error(`sampleCBD: leftover bits: ${r}`);return n};function He(e,t,n,o){return Zn(e(o*ee/4,t,n),o)}var qn=e=>{let t=e,{K:n,PRF:o,XOF:r,HASH512:s,ETA1:c,ETA2:u,du:a,dv:y}=t,M=$e(1),O=$e(y),P=$e(a),B=ye("publicKey",ue($e(12),n),32),_=ue($e(12),n),L=ye("ciphertext",ue(P,n),O),U=ye("seed",32,32),j=(I,i,d,x)=>{let k=[];for(let T=0;T<n;T++)k.push(ne.NTT.encode(He(o,x,T,c)));let b=new Uint16Array(ee),m=[];for(let T=0;T<n;T++){let G=He(o,x,n+T,u),oe=new Uint16Array(ee);for(let ce=0;ce<n;ce++){let je=i(T,ce);_e(oe,Qe(je,k[ce]))}_e(G,ne.NTT.decode(oe)),m.push(G),_e(b,Qe(I[T],k[T])),S(oe)}let A=He(o,x,2*n,u);_e(A,ne.NTT.decode(b));let N=M.decode(d);return _e(N,A),S(I,k,b,A),L.encode([m,N])};return{secretCoder:_,lengths:{secretKey:_.bytesLen,publicKey:B.bytesLen,cipherText:L.bytesLen},keygen:I=>{D(I,32,"seed");let i=new Uint8Array(33);i.set(I),i[32]=n;let d=s(i),[x,k]=U.decode(d),b=[],m=[];for(let T=0;T<n;T++)b.push(ne.NTT.encode(He(o,k,T,c)));let A=r(x);for(let T=0;T<n;T++){let G=ne.NTT.encode(He(o,k,n+T,c));for(let oe=0;oe<n;oe++){let ce=yt(A.get(oe,T));_e(G,Qe(ce,b[oe]))}m.push(G)}A.clean();let N={publicKey:B.encode([m,x]),secretKey:_.encode(b)};return S(x,k,b,m,i,d),N},encrypt:(I,i,d)=>{let[x,k]=B.decode(I),b=r(k),m=j(x,(A,N)=>yt(b.get(A,N)),i,d);return b.clean(),m},prepare:I=>{let[i,d]=B.decode(I),x=r(d),k=[];for(let b=0;b<n;b++)for(let m=0;m<n;m++)k.push(yt(x.get(b,m)));return x.clean(),{encrypt:(b,m)=>j(i.map(A=>A.slice()),(A,N)=>k[A*n+N].slice(),b,m),clean:()=>S(i,k)}},decrypt:(I,i)=>{let[d,x]=L.decode(I),k=_.decode(i),b=new Uint16Array(ee);for(let A=0;A<n;A++)_e(b,Qe(k[A],ne.NTT.encode(d[A])));Yn(x,ne.NTT.decode(b));let m=M.encode(x);return S(b,k,d,x),m}}};function Wn(e){let t=e,n=qn(t),{HASH256:o,HASH512:r,KDF:s}=t,{secretCoder:c,lengths:u}=n,a=ye("secretKey",u.secretKey,u.publicKey,32,32),y=32,M=64,O=(B,_)=>{let L=B.subarray(0,384*t.K),U=c.encode(c.decode(ut(L))),j=de(U,L);if(S(U),!j)throw new Error(`ML-KEM.${_}: wrong publicKey modulus`)},P=Object.freeze({...u,seed:64,msg:y,msgRand:y,secretKey:a.bytesLen});return Object.freeze({info:Object.freeze({type:"ml-kem"}),lengths:P,keygen:B=>{let _=B===void 0,L=_?Be(M):B,U,j;try{D(L,M,"seed");let I=n.keygen(L.subarray(0,32)),i=I.publicKey;U=I.secretKey,j=o(i);let d=a.encode([U,i,j,L.subarray(32)]);return{publicKey:i,secretKey:d}}finally{U!==void 0&&S(U),j!==void 0&&S(j),_&&S(L)}},getPublicKey:B=>{let[_,L,U,j]=a.decode(B);return Uint8Array.from(L)},encapsulate:(B,_)=>{let L=_===void 0,U=L?Be(y):_,j;try{return D(B,u.publicKey,"publicKey"),D(U,y,"message"),O(B,"encapsulate"),j=r.create().update(U).update(o(B)).digest(),{cipherText:n.encrypt(B,U,j.subarray(32,64)),sharedSecret:j.subarray(0,32)}}finally{j!==void 0&&S(j.subarray(32)),L&&S(U)}},decapsulate:(B,_)=>{D(_,a.bytesLen,"secretKey"),D(B,u.cipherText,"cipherText");let L=a.bytesLen-96,U=L+32,j=o(_.subarray(L/2,U));if(!de(j,_.subarray(U,U+32)))throw new Error("invalid secretKey: hash check failed");let[I,i,d,x]=a.decode(_),k=n.decrypt(B,I),b=r.create().update(k).update(d).digest(),m=b.subarray(0,32),A=n.encrypt(i,k,b.subarray(32,64)),N=de(B,A),T=s.create({dkLen:32}).update(x).update(B).digest();return S(k,A,b.subarray(32),N?T:m),N?m:T},prepare:B=>{D(B,u.publicKey,"publicKey"),O(B,"prepare");let _=ut(B),L=o(_),U=n.prepare(_);return Object.freeze({publicKey:_,encapsulate:j=>{let I=j===void 0,i=I?Be(y):j,d;try{return D(i,y,"message"),d=r.create().update(i).update(L).digest(),{cipherText:U.encrypt(i,d.subarray(32,64)),sharedSecret:d.subarray(0,32)}}finally{d!==void 0&&S(d.subarray(32)),I&&S(i)}},decapsulate:(j,I)=>{D(I,a.bytesLen,"secretKey"),D(j,u.cipherText,"cipherText");let[i,d,x,k]=a.decode(I);if(!de(d,_)||!de(x,L))throw new Error("ML-KEM.decapsulate: secretKey does not match prepared publicKey");let b=n.decrypt(j,i),m=r.create().update(b).update(L).digest(),A=m.subarray(0,32),N=U.encrypt(b,m.subarray(32,64)),T=de(j,N),G=s.create({dkLen:32}).update(k).update(j).digest();return S(b,N,m.subarray(32),T?G:A),T?A:G},clean:U.clean})}})}function Qn(e,t,n){return V.create({dkLen:e}).update(t).update(new Uint8Array([n])).digest()}var Jn={HASH256:Ft,HASH512:zt,KDF:V,XOF:We,PRF:Qn},eo=e=>Wn({...Jn,...e});var Jt=eo(Dn[768]);var en=Object.freeze(["extraEntropy","externalMu"]),to=Object.freeze(["externalMu"]);function tn(e,t){let n=Ye(e,t);return n.externalMu!==void 0&&Gt(n.externalMu,"opts.externalMu"),n}var C=256,me=8380417,no=1753,oo=8347681,Le=13,ht=Math.floor((me-1)/88)|0,gt=Math.floor((me-1)/32)|0,ro=Object.freeze({2:Object.freeze({K:4,L:4,D:Le,GAMMA1:2**17,GAMMA2:ht,TAU:39,ETA:2,OMEGA:80}),3:Object.freeze({K:6,L:5,D:Le,GAMMA1:2**19,GAMMA2:gt,TAU:49,ETA:4,OMEGA:55}),5:Object.freeze({K:8,L:7,D:Le,GAMMA1:2**19,GAMMA2:gt,TAU:60,ETA:2,OMEGA:75})}),se=e=>new Int32Array(e),R=qe({N:C,Q:me,F:oo,ROOT_OF_UNITY:no,newPoly:se,isKyber:!1,brvBits:8}),nn=e=>e,Ce=(e,t=nn,n=nn)=>R.bitsCoder(e,{encode:o=>t(n(o)),decode:o=>n(t(o))}),we=(e,t)=>{let n=e,o=t;for(let r=0;r<n.length;r++)n[r]=R.mod(n[r]+o[r]);return n},on=(e,t)=>{let n=e,o=t;for(let r=0;r<n.length;r++)n[r]=R.mod(n[r]-o[r]);return n},so=e=>{let t=e;for(let n=0;n<C;n++)t[n]<<=Le;return t},Pe=(e,t)=>{let n=e;for(let o=0;o<C;o++)if(Math.abs(R.smod(n[o]))>=t)return!0;return!1},be=(e,t)=>{let n=e,o=t,r=se(C);for(let s=0;s<n.length;s++)r[s]=R.mod(n[s]*o[s]);return r};function Je(e){let t=e,n=se(C);for(let o=0;o<C;){let r=t();if(r.length%3)throw new Error("RejNTTPoly: unaligned block");for(let s=0;o<C&&s<=r.length-3;s+=3){let c=(r[s+0]|r[s+1]<<8|r[s+2]<<16)&8388607;c<me&&(n[o++]=c)}}return n}function co(e){let t=e,{K:n,L:o,GAMMA1:r,GAMMA2:s,TAU:c,ETA:u,OMEGA:a}=t,{CRH_BYTES:y,TR_BYTES:M,C_TILDE_BYTES:O,XOF128:P,XOF256:B,securityLevel:_}=t;if(![2,4].includes(u))throw new Error("Wrong ETA");if(![1<<17,1<<19].includes(r))throw new Error("Wrong GAMMA1");if(![ht,gt].includes(s))throw new Error("Wrong GAMMA2");let L=c*u,U=f=>{let h=R.mod(f),p=R.smod(h,2*s)|0;return h-p===me-1?{r1:0,r0:p-1|0}:{r1:Math.floor((h-p)/(2*s))|0,r0:p}},j=f=>U(f).r1,I=f=>U(f).r0,i=(f,h)=>f<=s||f>me-s||f===me-s&&h===0?0:1,d=Math.floor((me-1)/(2*s)),x=(f,h)=>{let{r1:p,r0:l}=U(h);return f===1?l>0?R.mod(p+1,d)|0:R.mod(p-1,d)|0:p|0},k=f=>{let h=R.mod(f),p=R.smod(h,2**Le)|0;return{r1:Math.floor((h-p)/2**Le)|0,r0:p}},b={bytesLen:a+n,encode:f=>{let h=f;if(h===!1)throw new Error("hint.encode: hint is false");let p=new Uint8Array(a+n);for(let l=0,g=0;l<n;l++){for(let w=0;w<C;w++)h[l][w]!==0&&(p[g++]=w);p[a+l]=g}return p},decode:f=>{let h=[],p=0;for(let l=0;l<n;l++){let g=se(C);if(f[a+l]<p||f[a+l]>a)return!1;for(let w=p;w<f[a+l];w++){if(w>p&&f[w]<=f[w-1])return!1;g[f[w]]=1}p=f[a+l],h.push(g)}for(let l=p;l<a;l++)if(f[l]!==0)return!1;return h}},m=Ce(u===2?3:4,f=>u-f,f=>{if(!(-u<=f&&f<=u))throw new Error(`malformed key s1/s3 ${f} outside of ETA range [${-u}, ${u}]`);return f}),A=Ce(13,f=>(1<<Le-1)-f),N=Ce(10),T=Ce(r===1<<17?18:20,f=>R.smod(r-f)),G=Ce(s===ht?6:4),oe=ue(G,n),ce=ye("publicKey",32,ue(N,n)),je=ye("secretKey",32,32,M,ue(m,o),ue(m,n),ue(A,n)),Fe=ye("signature",O,ue(T,o),b),xt=u===2?f=>f<15?2-f%5:!1:f=>f<9?4-f:!1;function wt(f){let h=f,p=se(C);for(let l=0;l<C;){let g=h();for(let w=0;l<C&&w<g.length;w+=1){let K=xt(g[w]&15),z=xt(g[w]>>4&15);K!==!1&&(p[l++]=K),l<C&&z!==!1&&(p[l++]=z)}}return p}let bt=f=>{let h=se(C),p=V.create({}).update(f),l=new Uint8Array(V.blockLen);p.xofInto(l);let g=l.slice(0,8);for(let w=C-c,K=8,z=0,Z=0;w<C;w++){let q=w+1;for(;q>w;)q=l[K++],!(K<V.blockLen)&&(p.xofInto(l),K=0);h[w]=h[q],h[q]=1-((g[z]>>Z++&1)<<1),Z>=8&&(z++,Z=0)}return h},mt=f=>{let h=f,p=se(C),l=se(C);for(let g=0;g<h.length;g++){let{r0:w,r1:K}=k(h[g]);p[g]=w,l[g]=K}return{r0:p,r1:l}},sn=(f,h)=>{let p=f,l=h;for(let g=0;g<C;g++)p[g]=x(l[g],p[g]);return p},cn=(f,h)=>{let p=f,l=h,g=se(C),w=0;for(let K=0;K<C;K++){let z=i(p[K],l[K]);g[K]=z,w+=z}return{v:g,cnt:w}},Tt=32,Et=ye("seed",32,64,32),ie=Object.freeze({info:Object.freeze({type:"internal-ml-dsa"}),lengths:Object.freeze({secretKey:je.bytesLen,publicKey:ce.bytesLen,seed:32,signature:Fe.bytesLen,signRand:Tt}),keygen:f=>{let h=new Uint8Array(34),p=f===void 0;p&&(f=Be(32)),D(f,32,"seed"),h.set(f),p&&S(f),h[32]=n,h[33]=o;let[l,g,w]=Et.decode(V(h,{dkLen:Et.bytesLen})),K=B(g),z=[];for(let E=0;E<o;E++)z.push(wt(K.get(E&255,E>>8&255)));let Z=[];for(let E=o;E<o+n;E++)Z.push(wt(K.get(E&255,E>>8&255)));let q=z.map(E=>R.NTT.encode(E.slice())),W=[],Q=[],ae=P(l),X=se(C);for(let E=0;E<n;E++){S(X);for(let v=0;v<o;v++){let Y=Je(ae.get(v,E));we(X,be(Y,q[v]))}R.NTT.decode(X);let{r0:Ee,r1:$}=mt(we(X,Z[E]));W.push(Ee),Q.push($)}let fe=ce.encode([l,Q]),he=V(fe,{dkLen:M}),Te=je.encode([l,w,he,z,Z,W]);return ae.clean(),K.clean(),S(l,g,w,z,Z,q,X,W,Q,he,h),{publicKey:fe,secretKey:Te}},getPublicKey:f=>{let[h,p,l,g,w,K]=je.decode(f),z=P(h),Z=g.map(Q=>R.NTT.encode(Q.slice())),q=[],W=se(C);for(let Q=0;Q<n;Q++){W.fill(0);for(let X=0;X<o;X++){let fe=Je(z.get(X,Q));we(W,be(fe,Z[X]))}R.NTT.decode(W),we(W,w[Q]);let{r1:ae}=mt(W);q.push(ae)}return z.clean(),S(W,Z,K,g,w),ce.encode([h,q])},sign:(f,h,p={})=>{p=Ve(p,en),p=tn(p,en);let{extraEntropy:l,externalMu:g=!1}=p;g&&D(f,y,"mu");let w=l===!1||l===void 0,K=l===!1?new Uint8Array(32):l===void 0?Be(Tt):l;D(K,32,"extraEntropy");let z=(()=>{try{return je.decode(h)}catch($){throw w&&S(K),$}})(),[Z,q,W,Q,ae,X]=z,fe=[],he=P(Z);for(let $=0;$<n;$++){let v=[];for(let Y=0;Y<o;Y++)v.push(Je(he.get(Y,$)));fe.push(v)}he.clean();for(let $=0;$<o;$++)R.NTT.encode(Q[$]);for(let $=0;$<n;$++)R.NTT.encode(ae[$]),R.NTT.encode(X[$]);let Te=g?f:V.create({dkLen:y}).update(W).update(f).digest(),E=V.create({dkLen:y}).update(q).update(K).update(Te).digest();w&&S(K),D(E,y);let Ee=B(E,T.bytesLen);e:for(let $=0;;){let v=[];for(let H=0;H<o;H++,$++)v.push(T.decode(Ee.get($&255,$>>8)()));let Y=v.map(H=>R.NTT.encode(H.slice())),pe=[];for(let H=0;H<n;H++){let ke=se(C);for(let le=0;le<o;le++)we(ke,be(fe[H][le],Y[le]));R.NTT.decode(ke),pe.push(ke)}let Ae=pe.map(H=>H.map(j)),Oe=V.create({dkLen:O}).update(Te).update(oe.encode(Ae)).digest(),ge=R.NTT.encode(bt(Oe)),xe=Q.map(H=>be(H,ge));for(let H=0;H<o;H++)if(we(R.NTT.decode(xe[H]),v[H]),Pe(xe[H],r-L)){S(Oe,xe,ge,Ae,pe,Y,v);continue e}let At=0,Se=[];for(let H=0;H<n;H++){let ke=R.NTT.decode(be(ae[H],ge)),le=on(pe[H],ke).map(I);if(Pe(le,s-L)){S(Oe,xe,ge,Ae,pe,Y,v,Se,ke,le);continue e}let et=R.NTT.decode(be(X[H],ge));if(Pe(et,s)){S(Oe,xe,ge,Ae,pe,Y,v,Se,ke,le,et);continue e}we(le,et);let Ot=cn(le,Ae[H]);Se.push(Ot.v),At+=Ot.cnt}if(At>a){S(Oe,xe,ge,Ae,pe,Y,v,Se);continue}Ee.clean();let fn=Fe.encode([Oe,xe,Se]);return S(Oe,xe,Se,ge,Ae,pe,Y,v,E,Q,ae,X,...fe),g||S(Te),fn}throw new Error("Unreachable code path reached, report this error")},verify:(f,h,p,l={})=>{l=tn(l,to);let{externalMu:g=!1}=l;g&&D(h,y,"mu");let[w,K]=ce.decode(p),z=V(p,{dkLen:M});if(f.length!==Fe.bytesLen)return!1;let[Z,q,W]=Fe.decode(f);if(W===!1)return!1;for(let E=0;E<o;E++)if(Pe(q[E],r-L))return!1;let Q=g?h:V.create({dkLen:y}).update(z).update(h).digest(),ae=R.NTT.encode(bt(Z)),X=q.map(E=>E.slice());for(let E=0;E<o;E++)R.NTT.encode(X[E]);let fe=[],he=P(w);for(let E=0;E<n;E++){let Ee=be(R.NTT.encode(so(K[E])),ae),$=se(C);for(let Y=0;Y<o;Y++){let pe=Je(he.get(Y,E));we($,be(pe,X[Y]))}let v=R.NTT.decode(on($,Ee));fe.push(sn(v,W[E]))}he.clean();let Te=V.create({dkLen:O}).update(Q).update(oe.encode(fe)).digest();for(let E of W)if(!(E.reduce(($,v)=>$+v,0)<=a))return!1;for(let E of q)if(Pe(E,r-L))return!1;return de(Z,Te)}});return Object.freeze({info:Object.freeze({type:"ml-dsa"}),internal:ie,securityLevel:_,keygen:ie.keygen,lengths:ie.lengths,getPublicKey:ie.getPublicKey,sign:(f,h,p={})=>{p=Ve(p);let l=pt(f,p.context),g=ie.sign(l,h,{extraEntropy:p.extraEntropy,externalMu:!1});return S(l),g},verify:(f,h,p,l={})=>(l=at(l),D(f,void 0,"signature"),ie.verify(f,pt(h,l.context),p,{externalMu:!1})),prehash:f=>{lt(f,_);let h=f;return Object.freeze({info:Object.freeze({type:"hashml-dsa"}),securityLevel:_,lengths:ie.lengths,keygen:ie.keygen,getPublicKey:ie.getPublicKey,sign:(p,l,g={})=>{g=Ve(g);let w=dt(h,p,g.context),K=ie.sign(w,l,{extraEntropy:g.extraEntropy,externalMu:!1});return S(w),K},verify:(p,l,g,w={})=>(w=at(w),D(p,void 0,"signature"),ie.verify(p,dt(h,l,w.context),g,{externalMu:!1}))})}})}var rn=co({...ro[3],CRH_BYTES:64,TR_BYTES:64,C_TILDE_BYTES:48,XOF128:We,XOF256:Qt,securityLevel:192});return hn(io);})();
+  exp.default = __zenPQ;
+});
+
+defmod('./src/pq/index.js', function(module, exp){
+  // src/pq/index.js — Post-Quantum & Hybrid Cryptography (ML-DSA-65 + ML-KEM-768 + secp256k1)
+  //
+  // Supported curves:
+  //   "hybrid"    (aliases: "pqc", "pq", "secp256k1+ml-dsa-65")
+  //               combines classical secp256k1 with NIST ML-DSA-65 (signatures)
+  //               and ML-KEM-768 (hybrid key encapsulation via HKDF-SHA256).
+  //   "ml-dsa-65" (alias: "mldsa65")
+  //               pure post-quantum signatures (ML-DSA-65) + KEM (ML-KEM-768).
+  //
+  // Note: use only relative imports and standard module exports
+  // to stay compatible with lib/builder/zen.js.
+  var vendor = reqmod('./src/pq/vendor.js').default;
+  var secp256k1 = reqmod('./src/curves/secp256k1.js').default;
+  var shim = reqmod('./src/shim.js').default;
+  var base62 = reqmod('./src/base62.js').default;
+  var keccak256 = reqmod('./src/keccak256.js').default;
+  const DSA_PUB_LEN = 1952;
+  const DSA_SEED_LEN = 32;
+  const DSA_SIG_LEN = 3309;
+  const KEM_PUB_LEN = 1184;
+  const KEM_SEED_LEN = 64;
+  const KEM_CT_LEN = 1088;
+
+  const HYB_PUB_RE = /^hyb1\.([A-Za-z0-9]{44}[01])\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/;
+  const HYB_PRIV_RE = /^hyb1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/;
+  const PQD_PUB_RE = /^pqd1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/;
+  const PQD_PRIV_RE = /^pqd1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/;
+  const PQ_ID_RE = /^[A-Za-z0-9]{44}[23]$/;
+  const B64U_RE = /^[A-Za-z0-9_-]+$/;
+
+  const _B64_CHARS =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const _B64_LUT = new Int16Array(128).fill(-1);
+  for (let i = 0; i < _B64_CHARS.length; i++) {
+    _B64_LUT[_B64_CHARS.charCodeAt(i)] = i;
+  }
+
+  function bytesToB64u(bytes) {
+    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    let out = "";
+    let i = 0;
+    for (; i + 2 < arr.length; i += 3) {
+      const n = (arr[i] << 16) | (arr[i + 1] << 8) | arr[i + 2];
+      out +=
+        _B64_CHARS[(n >>> 18) & 63] +
+        _B64_CHARS[(n >>> 12) & 63] +
+        _B64_CHARS[(n >>> 6) & 63] +
+        _B64_CHARS[n & 63];
+    }
+    const rem = arr.length - i;
+    if (rem === 1) {
+      const n = arr[i];
+      out += _B64_CHARS[(n >>> 2) & 63] + _B64_CHARS[(n & 3) << 4];
+    } else if (rem === 2) {
+      const n = (arr[i] << 8) | arr[i + 1];
+      out +=
+        _B64_CHARS[(n >>> 10) & 63] +
+        _B64_CHARS[(n >>> 4) & 63] +
+        _B64_CHARS[(n & 15) << 2];
+    }
+    return out;
+  }
+
+  function b64uToBytes(str) {
+    if (typeof str !== "string" || !str.length || !B64U_RE.test(str)) {
+      throw new Error("Invalid base64url input");
+    }
+    const mod4 = str.length & 3;
+    if (mod4 === 1) {
+      throw new Error("Invalid base64url length");
+    }
+    const pad = mod4 === 0 ? 0 : 4 - mod4;
+    const outLen = ((str.length + pad) * 3) / 4 - pad;
+    const out = new Uint8Array(outLen);
+    let oi = 0;
+    let i = 0;
+    for (; i + 3 < str.length; i += 4) {
+      const a = _B64_LUT[str.charCodeAt(i)];
+      const b = _B64_LUT[str.charCodeAt(i + 1)];
+      const c = _B64_LUT[str.charCodeAt(i + 2)];
+      const d = _B64_LUT[str.charCodeAt(i + 3)];
+      if (a < 0 || b < 0 || c < 0 || d < 0) {
+        throw new Error("Invalid base64url character");
+      }
+      const n = (a << 18) | (b << 12) | (c << 6) | d;
+      out[oi++] = (n >>> 16) & 255;
+      out[oi++] = (n >>> 8) & 255;
+      out[oi++] = n & 255;
+    }
+    const rem = str.length - i;
+    if (rem === 2) {
+      const a = _B64_LUT[str.charCodeAt(i)];
+      const b = _B64_LUT[str.charCodeAt(i + 1)];
+      if (a < 0 || b < 0 || (b & 15) !== 0) {
+        throw new Error("Invalid base64url tail");
+      }
+      out[oi++] = (a << 2) | (b >>> 4);
+    } else if (rem === 3) {
+      const a = _B64_LUT[str.charCodeAt(i)];
+      const b = _B64_LUT[str.charCodeAt(i + 1)];
+      const c = _B64_LUT[str.charCodeAt(i + 2)];
+      if (a < 0 || b < 0 || c < 0 || (c & 3) !== 0) {
+        throw new Error("Invalid base64url tail");
+      }
+      out[oi++] = (a << 2) | (b >>> 4);
+      out[oi++] = ((b & 15) << 4) | (c >>> 2);
+    }
+    return out;
+  }
+
+  async function sha256Raw(bytes) {
+    const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const digest = await shim.subtle.digest("SHA-256", input);
+    return new Uint8Array(digest);
+  }
+
+  async function hashRawToScalar(bytes) {
+    const digest = await sha256Raw(bytes);
+    return (secp256k1.bytesToBigInt(digest) % (secp256k1.N - 1n)) + 1n;
+  }
+
+  async function hkdfSha256(ikm, salt, info, len = 32) {
+    const cryptoApi = shim.ossl || shim.subtle;
+    const key = await cryptoApi.importKey(
+      "raw",
+      ikm instanceof Uint8Array ? ikm : new Uint8Array(ikm),
+      "HKDF",
+      false,
+      ["deriveBits"],
+    );
+    const bits = await cryptoApi.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: salt instanceof Uint8Array ? salt : new Uint8Array(salt),
+        info: info instanceof Uint8Array ? info : new Uint8Array(info),
+      },
+      key,
+      len * 8,
+    );
+    return new Uint8Array(bits);
+  }
+
+  function toHex(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  async function eip55FromHash20(hash20) {
+    const addrHex = toHex(hash20);
+    const ckHex = toHex(await keccak256(addrHex));
+    let addr = "0x";
+    for (let i = 0; i < 40; i++) {
+      addr += parseInt(ckHex[i], 16) >= 8 ? addrHex[i].toUpperCase() : addrHex[i];
+    }
+    return addr;
+  }
+
+  async function evmAddressFromSecpPub(pubPoint) {
+    const raw = new Uint8Array(64);
+    raw.set(secp256k1.bigIntToBytes(pubPoint.x, 32), 0);
+    raw.set(secp256k1.bigIntToBytes(pubPoint.y, 32), 32);
+    const hash = await keccak256(raw);
+    return eip55FromHash20(hash.slice(-20));
+  }
+
+  function canonicalPqCurve(name) {
+    if (typeof name !== "string") return null;
+    const k = name.toLowerCase();
+    if (
+      k === "hybrid" ||
+      k === "pqc" ||
+      k === "pq" ||
+      k === "secp256k1+ml-dsa-65"
+    ) {
+      return "hybrid";
+    }
+    if (k === "ml-dsa-65" || k === "mldsa65") {
+      return "ml-dsa-65";
+    }
+    return null;
+  }
+
+  function isPqCurve(name) {
+    return Boolean(canonicalPqCurve(name));
+  }
+
+  function isPqPub(s) {
+    return (
+      typeof s === "string" && (HYB_PUB_RE.test(s) || PQD_PUB_RE.test(s))
+    );
+  }
+
+  function isPqPriv(s) {
+    return (
+      typeof s === "string" && (HYB_PRIV_RE.test(s) || PQD_PRIV_RE.test(s))
+    );
+  }
+
+  function isPqId(s) {
+    return typeof s === "string" && PQ_ID_RE.test(s);
+  }
+
+  function curveFromPqKey(s) {
+    if (typeof s !== "string") return null;
+    if (s.startsWith("hyb1.")) return "hybrid";
+    if (s.startsWith("pqd1.")) return "ml-dsa-65";
+    return null;
+  }
+
+  async function computePqId(pubStr) {
+    if (typeof pubStr !== "string") {
+      throw new Error("Invalid PQ public key");
+    }
+    let suffix;
+    if (HYB_PUB_RE.test(pubStr)) {
+      suffix = "2";
+    } else if (PQD_PUB_RE.test(pubStr)) {
+      suffix = "3";
+    } else {
+      throw new Error("Invalid PQ public key format");
+    }
+    const digest = await sha256Raw(
+      secp256k1.concatBytes(shim.toBytes("ZEN|id|"), shim.toBytes(pubStr)),
+    );
+    return base62.bufToB62Fixed(digest, 44) + suffix;
+  }
+
+  async function pubMatches(targetPub, candidate) {
+    const candPub =
+      candidate && typeof candidate === "object" ? candidate.pub : candidate;
+    const candId =
+      candidate && typeof candidate === "object" ? candidate.id : null;
+    if (!targetPub || (!candPub && !candId)) {
+      return false;
+    }
+    if (targetPub === candPub || (candId && targetPub === candId)) {
+      return true;
+    }
+    if (isPqId(targetPub) && isPqPub(candPub)) {
+      return (await computePqId(candPub)) === targetPub;
+    }
+    if (isPqPub(targetPub) && isPqId(candPub)) {
+      return (await computePqId(targetPub)) === candPub;
+    }
+    return false;
+  }
+
+  // Bounded LRU cache (max 64 entries) for expanded secret keys
+  const _KEY_CACHE_MAX = 64;
+  const _keyCache = new Map();
+
+  function _cacheGet(privStr) {
+    const entry = _keyCache.get(privStr);
+    if (!entry) return null;
+    _keyCache.delete(privStr);
+    _keyCache.set(privStr, entry);
+    return entry;
+  }
+
+  function _cacheSet(privStr, entry) {
+    if (_keyCache.has(privStr)) {
+      _keyCache.delete(privStr);
+    } else if (_keyCache.size >= _KEY_CACHE_MAX) {
+      const oldest = _keyCache.keys().next().value;
+      _keyCache.delete(oldest);
+    }
+    _keyCache.set(privStr, entry);
+  }
+
+  function parsePqPub(pubStr) {
+    if (typeof pubStr !== "string") {
+      throw new Error("PQ public key must be a string");
+    }
+    let m = HYB_PUB_RE.exec(pubStr);
+    if (m) {
+      const secpPubStr = m[1];
+      const secpPt = secp256k1.parsePub(secpPubStr);
+      const dsaPub = b64uToBytes(m[2]);
+      const kemPub = b64uToBytes(m[3]);
+      if (dsaPub.length !== DSA_PUB_LEN || kemPub.length !== KEM_PUB_LEN) {
+        throw new Error("Invalid hybrid public key component lengths");
+      }
+      return {
+        curve: "hybrid",
+        secpPubStr,
+        secpPt,
+        dsaPub,
+        kemPub,
+        pub: pubStr,
+      };
+    }
+    m = PQD_PUB_RE.exec(pubStr);
+    if (m) {
+      const dsaPub = b64uToBytes(m[1]);
+      const kemPub = b64uToBytes(m[2]);
+      if (dsaPub.length !== DSA_PUB_LEN || kemPub.length !== KEM_PUB_LEN) {
+        throw new Error("Invalid ML-DSA-65 public key component lengths");
+      }
+      return {
+        curve: "ml-dsa-65",
+        secpPubStr: null,
+        secpPt: null,
+        dsaPub,
+        kemPub,
+        pub: pubStr,
+      };
+    }
+    throw new Error("Unrecognized PQ public key format");
+  }
+
+  function parsePqPrivSeeds(privStr) {
+    if (typeof privStr !== "string") {
+      throw new Error("PQ private key must be a string");
+    }
+    let m = HYB_PRIV_RE.exec(privStr);
+    if (m) {
+      const secpBytes = b64uToBytes(m[1]);
+      const dsaSeed = b64uToBytes(m[2]);
+      const kemSeed = b64uToBytes(m[3]);
+      if (
+        secpBytes.length !== 32 ||
+        dsaSeed.length !== DSA_SEED_LEN ||
+        kemSeed.length !== KEM_SEED_LEN
+      ) {
+        throw new Error("Invalid hybrid private key seed lengths");
+      }
+      const secpPriv = secp256k1.assertScalar(
+        secp256k1.bytesToBigInt(secpBytes),
+        "Hybrid secp256k1 key",
+      );
+      return { curve: "hybrid", secpPriv, secpBytes, dsaSeed, kemSeed };
+    }
+    m = PQD_PRIV_RE.exec(privStr);
+    if (m) {
+      const dsaSeed = b64uToBytes(m[1]);
+      const kemSeed = b64uToBytes(m[2]);
+      if (dsaSeed.length !== DSA_SEED_LEN || kemSeed.length !== KEM_SEED_LEN) {
+        throw new Error("Invalid ML-DSA-65 private key seed lengths");
+      }
+      return {
+        curve: "ml-dsa-65",
+        secpPriv: null,
+        secpBytes: null,
+        dsaSeed,
+        kemSeed,
+      };
+    }
+    throw new Error("Unrecognized PQ private key format");
+  }
+
+  async function buildExpandedFromSeeds({ curve, secpPriv, dsaSeed, kemSeed }) {
+    const { publicKey: dsaPub, secretKey: dsaPriv } =
+      vendor.ml_dsa65.keygen(dsaSeed);
+    const { publicKey: kemPub, secretKey: kemPriv } =
+      vendor.ml_kem768.keygen(kemSeed);
+
+    if (curve === "hybrid") {
+      const secpBytes = secp256k1.bigIntToBytes(secpPriv, 32);
+      const secpPt = secp256k1.publicFromPrivate(secpPriv);
+      const secpPubStr = secp256k1.pointToPub(secpPt);
+      const priv =
+        "hyb1." +
+        bytesToB64u(secpBytes) +
+        "." +
+        bytesToB64u(dsaSeed) +
+        "." +
+        bytesToB64u(kemSeed);
+      const pub =
+        "hyb1." +
+        secpPubStr +
+        "." +
+        bytesToB64u(dsaPub) +
+        "." +
+        bytesToB64u(kemPub);
+      const id = await computePqId(pub);
+      const address = await evmAddressFromSecpPub(secpPt);
+      const entry = {
+        curve,
+        secpPriv,
+        secpPt,
+        secpPubStr,
+        dsaSeed,
+        dsaPub,
+        dsaPriv,
+        kemSeed,
+        kemPub,
+        kemPriv,
+        pub,
+        priv,
+        id,
+        address,
+      };
+      _cacheSet(priv, entry);
+      return entry;
+    }
+
+    const priv = "pqd1." + bytesToB64u(dsaSeed) + "." + bytesToB64u(kemSeed);
+    const pub = "pqd1." + bytesToB64u(dsaPub) + "." + bytesToB64u(kemPub);
+    const id = await computePqId(pub);
+    const dsaHash = await keccak256(dsaPub);
+    const address = await eip55FromHash20(dsaHash.slice(-20));
+    const entry = {
+      curve: "ml-dsa-65",
+      secpPriv: null,
+      secpPt: null,
+      secpPubStr: null,
+      dsaSeed,
+      dsaPub,
+      dsaPriv,
+      kemSeed,
+      kemPub,
+      kemPriv,
+      pub,
+      priv,
+      id,
+      address,
+    };
+    _cacheSet(priv, entry);
+    return entry;
+  }
+
+  async function expandPqPriv(privStr, expectedCurve) {
+    const cached = _cacheGet(privStr);
+    if (cached) {
+      if (expectedCurve && cached.curve !== expectedCurve) {
+        throw new Error(
+          "PQ key curve mismatch: expected " +
+            expectedCurve +
+            ", got " +
+            cached.curve,
+        );
+      }
+      return cached;
+    }
+    const seeds = parsePqPrivSeeds(privStr);
+    if (expectedCurve && seeds.curve !== expectedCurve) {
+      throw new Error(
+        "PQ key curve mismatch: expected " +
+          expectedCurve +
+          ", got " +
+          seeds.curve,
+      );
+    }
+    return buildExpandedFromSeeds(seeds);
+  }
+
+  async function deriveSecpPriv(priv, seedBytes, label) {
+    for (let i = 0; i < 100; i++) {
+      const tag = shim.toBytes(label + (i ? i : ""));
+      const off = await hashRawToScalar(secp256k1.concatBytes(tag, seedBytes));
+      const d = secp256k1.mod(priv + off, secp256k1.N);
+      if (d !== 0n) {
+        return d;
+      }
+    }
+    throw new Error("Failed to derive non-zero hybrid secp256k1 key");
+  }
+
+  async function generatePqPair(curveName, opt) {
+    opt = opt || {};
+    const curve = canonicalPqCurve(curveName);
+    if (!curve) {
+      throw new Error("Unknown PQ curve: " + curveName);
+    }
+    if (opt.format && opt.format !== "zen") {
+      throw new Error(
+        "Format '" + opt.format + "' is not supported for curve '" + curve + "'",
+      );
+    }
+
+    // 1. Additive / hierarchical derivation from existing priv + seed
+    if (opt.seed && opt.priv) {
+      const base = parsePqPrivSeeds(opt.priv);
+      if (base.curve !== curve) {
+        throw new Error("Private key curve does not match " + curve);
+      }
+      const seedBytes = shim.toBytes(opt.seed);
+      let secpPriv = null;
+      if (curve === "hybrid") {
+        secpPriv = await deriveSecpPriv(
+          base.secpPriv,
+          seedBytes,
+          "ZEN|DERIVE|hybrid|secp256k1|",
+        );
+      }
+      const dsaSeed = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|DERIVE|" + curve + "|dsa|"),
+          base.dsaSeed,
+          seedBytes,
+        ),
+      );
+      const kemD = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|DERIVE|" + curve + "|kem|d|"),
+          base.kemSeed,
+          seedBytes,
+        ),
+      );
+      const kemZ = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|DERIVE|" + curve + "|kem|z|"),
+          base.kemSeed,
+          seedBytes,
+        ),
+      );
+      const kemSeed = secp256k1.concatBytes(kemD, kemZ);
+      const exp = await buildExpandedFromSeeds({
+        curve,
+        secpPriv,
+        dsaSeed,
+        kemSeed,
+      });
+      return {
+        curve: exp.curve,
+        pub: exp.pub,
+        priv: exp.priv,
+        id: exp.id,
+        address: exp.address,
+      };
+    }
+
+    // 2. Restore full keypair from opt.priv
+    if (opt.priv) {
+      const exp = await expandPqPriv(opt.priv, curve);
+      return {
+        curve: exp.curve,
+        pub: exp.pub,
+        priv: exp.priv,
+        id: exp.id,
+        address: exp.address,
+      };
+    }
+
+    // 3. Public-only restore from opt.pub
+    if (opt.pub) {
+      const parsed = parsePqPub(opt.pub);
+      if (parsed.curve !== curve) {
+        throw new Error("Public key curve does not match " + curve);
+      }
+      const id = await computePqId(parsed.pub);
+      const address =
+        curve === "hybrid"
+          ? await evmAddressFromSecpPub(parsed.secpPt)
+          : await eip55FromHash20((await keccak256(parsed.dsaPub)).slice(-20));
+      return {
+        curve: parsed.curve,
+        pub: parsed.pub,
+        id,
+        address,
+      };
+    }
+
+    // 4. Deterministic from seed or fresh random
+    const seedBytes =
+      opt.seed !== undefined && opt.seed !== null
+        ? shim.toBytes(opt.seed)
+        : shim.random(32);
+
+    let secpPriv = null;
+    if (curve === "hybrid") {
+      secpPriv = await hashRawToScalar(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|hybrid|secp256k1|sign|"),
+          seedBytes,
+        ),
+      );
+    }
+    const dsaSeed = await sha256Raw(
+      secp256k1.concatBytes(
+        shim.toBytes("ZEN|" + curve + "|ml-dsa-65|"),
+        seedBytes,
+      ),
+    );
+    const kemD = await sha256Raw(
+      secp256k1.concatBytes(
+        shim.toBytes("ZEN|" + curve + "|ml-kem-768|d|"),
+        seedBytes,
+      ),
+    );
+    const kemZ = await sha256Raw(
+      secp256k1.concatBytes(
+        shim.toBytes("ZEN|" + curve + "|ml-kem-768|z|"),
+        seedBytes,
+      ),
+    );
+    const kemSeed = secp256k1.concatBytes(kemD, kemZ);
+
+    const exp = await buildExpandedFromSeeds({
+      curve,
+      secpPriv,
+      dsaSeed,
+      kemSeed,
+    });
+    return {
+      curve: exp.curve,
+      pub: exp.pub,
+      priv: exp.priv,
+      id: exp.id,
+      address: exp.address,
+    };
+  }
+
+  async function computeBoundDigest(curve, id, hashBytes) {
+    const domain =
+      curve === "hybrid"
+        ? "ZEN|hybrid-sig-v1|" + id + "|"
+        : "ZEN|mldsa65-sig-v1|" + id + "|";
+    return sha256Raw(secp256k1.concatBytes(shim.toBytes(domain), hashBytes));
+  }
+
+  async function signSecpPrehash(secpPriv, digestBytes) {
+    for (let i = 0; i < 16; i++) {
+      const k = await secp256k1.deterministicK(secpPriv, digestBytes, i);
+      const pt = secp256k1.pointMultiplyG(k);
+      if (!pt) continue;
+      const r = secp256k1.mod(pt.x, secp256k1.N);
+      if (!r) continue;
+      let s = secp256k1.mod(
+        secp256k1.modInv(k, secp256k1.N) *
+          (secp256k1.mod(secp256k1.bytesToBigInt(digestBytes), secp256k1.N) +
+            r * secpPriv),
+        secp256k1.N,
+      );
+      if (!s) continue;
+      let v = Number(pt.y & 1n);
+      if (s > secp256k1.HALF_N) {
+        s = secp256k1.N - s;
+        v ^= 1;
+      }
+      const sig = secp256k1.concatBytes(
+        secp256k1.bigIntToBytes(r, 32),
+        secp256k1.bigIntToBytes(s, 32),
+      );
+      return base62.bufToB62Fixed(sig, 86) + v;
+    }
+    throw new Error("Failed to sign classical secp256k1 component");
+  }
+
+  async function signPq(data, pair, opt) {
+    opt = opt || {};
+    if (data === undefined) {
+      throw new Error("`undefined` not allowed.");
+    }
+    if (!pair || typeof pair === "function" || !pair.priv) {
+      throw new Error("No signing key.");
+    }
+    const expectedCurve = pair.curve ? canonicalPqCurve(pair.curve) : null;
+    const exp = await expandPqPriv(pair.priv, expectedCurve);
+    const msg = await secp256k1.normalizeMessage(data);
+    const h = await secp256k1.shaBytes(msg);
+    const hBound = await computeBoundDigest(exp.curve, exp.id, h);
+
+    const dsaSig = vendor.ml_dsa65.sign(hBound, exp.dsaPriv, {
+      extraEntropy: false,
+    });
+    const dsaSigB64u = bytesToB64u(dsaSig);
+    const embedPub = opt.embedPub === false ? "" : exp.pub;
+
+    const msgStr = typeof msg === "string" ? msg : await shim.stringify(msg);
+    const msgB62 = base62.bufToB62Ct(new shim.TextEncoder().encode(msgStr));
+
+    if (exp.curve === "hybrid") {
+      const secpSigV = await signSecpPrehash(exp.secpPriv, hBound);
+      return (
+        "zpq1/hybrid/" +
+        secpSigV +
+        "/" +
+        dsaSigB64u +
+        "/" +
+        embedPub +
+        ":" +
+        msgB62
+      );
+    }
+
+    return (
+      "zpq1/ml-dsa-65/" + dsaSigB64u + "/" + embedPub + ":" + msgB62
+    );
+  }
+
+  function parsePqSigFields(curve, sigStr) {
+    if (typeof sigStr !== "string") {
+      throw new Error("Signature did not match");
+    }
+    const parts = sigStr.split("/");
+    if (curve === "hybrid") {
+      if (parts.length !== 3) {
+        throw new Error("Signature did not match");
+      }
+      const [secpSigV, dsaSig, pub] = parts;
+      if (
+        secpSigV.length !== 87 ||
+        !/^[0-9A-Za-z]{86}[01]$/.test(secpSigV) ||
+        !dsaSig
+      ) {
+        throw new Error("Signature did not match");
+      }
+      return {
+        secpSig: secpSigV.slice(0, 86),
+        v: parseInt(secpSigV[86], 10),
+        dsaSig,
+        pub: pub || "",
+      };
+    }
+    if (curve === "ml-dsa-65") {
+      if (parts.length !== 2) {
+        throw new Error("Signature did not match");
+      }
+      const [dsaSig, pub] = parts;
+      if (!dsaSig) {
+        throw new Error("Signature did not match");
+      }
+      return {
+        secpSig: null,
+        v: 0,
+        dsaSig,
+        pub: pub || "",
+      };
+    }
+    throw new Error("Signature did not match");
+  }
+
+  async function verifyPq(msgObj, pairOrPub) {
+    const curve = canonicalPqCurve(msgObj && msgObj.c);
+    if (!curve) {
+      throw new Error("Signature did not match");
+    }
+    const fields = parsePqSigFields(curve, msgObj.s);
+    const expected =
+      pairOrPub && typeof pairOrPub === "object"
+        ? pairOrPub.pub || pairOrPub.id
+        : pairOrPub;
+
+    let signerPub;
+    if (expected) {
+      if (isPqPub(expected)) {
+        if (fields.pub && fields.pub !== expected) {
+          throw new Error("Signature did not match");
+        }
+        signerPub = expected;
+      } else if (isPqId(expected)) {
+        if (!fields.pub) {
+          throw new Error("Public key required for PQ verification");
+        }
+        const computedId = await computePqId(fields.pub);
+        if (computedId !== expected) {
+          throw new Error("Signature did not match");
+        }
+        signerPub = fields.pub;
+      } else {
+        throw new Error("Signature did not match");
+      }
+    } else {
+      if (!fields.pub) {
+        throw new Error("Public key required for PQ verification");
+      }
+      signerPub = fields.pub;
+    }
+
+    let parsedPub;
+    try {
+      parsedPub = parsePqPub(signerPub);
+    } catch (_) {
+      throw new Error("Signature did not match");
+    }
+    if (parsedPub.curve !== curve) {
+      throw new Error("Signature did not match");
+    }
+
+    const id = await computePqId(signerPub);
+    const h = await secp256k1.shaBytes(msgObj.m);
+    const hBound = await computeBoundDigest(curve, id, h);
+
+    if (curve === "hybrid") {
+      try {
+        const sigBytes = new Uint8Array(base62.b62ToBuf(fields.secpSig, 64));
+        const { r, s } = secp256k1.parseSignature(sigBytes);
+        const z = secp256k1.mod(secp256k1.bytesToBigInt(hBound), secp256k1.N);
+        const w = secp256k1.modInv(s, secp256k1.N);
+        const u1 = secp256k1.mod(z * w, secp256k1.N);
+        const u2 = secp256k1.mod(r * w, secp256k1.N);
+        const res = secp256k1.pointAdd(
+          secp256k1.pointMultiplyG(u1),
+          secp256k1.pointMultiply(u2, parsedPub.secpPt),
+        );
+        if (!res || secp256k1.mod(res.x, secp256k1.N) !== r) {
+          throw new Error("Signature did not match");
+        }
+        const recPt = secp256k1.recoverPub(fields.v, r, s, hBound);
+        if (secp256k1.pointToPub(recPt) !== parsedPub.secpPubStr) {
+          throw new Error("Signature did not match");
+        }
+      } catch (_) {
+        throw new Error("Signature did not match");
+      }
+    }
+
+    let dsaSigBytes;
+    try {
+      dsaSigBytes = b64uToBytes(fields.dsaSig);
+    } catch (_) {
+      throw new Error("Signature did not match");
+    }
+    if (dsaSigBytes.length !== DSA_SIG_LEN) {
+      throw new Error("Signature did not match");
+    }
+
+    let dsaOk = false;
+    try {
+      dsaOk = vendor.ml_dsa65.verify(dsaSigBytes, hBound, parsedPub.dsaPub);
+    } catch (_) {
+      dsaOk = false;
+    }
+    if (!dsaOk) {
+      throw new Error("Signature did not match");
+    }
+
+    return typeof msgObj.m === "string" && secp256k1.settings.check(msgObj.m)
+      ? msgObj.m
+      : await secp256k1.settings.parse(msgObj.m);
+  }
+
+  async function recoverPq(msgObj, opt) {
+    opt = opt || {};
+    const curve = canonicalPqCurve(msgObj && msgObj.c);
+    if (!curve) {
+      throw new Error("Not a PQ signature");
+    }
+    const fields = parsePqSigFields(curve, msgObj.s);
+    if (!fields.pub) {
+      throw new Error("Public key not embedded in PQ signature");
+    }
+    await verifyPq(msgObj, fields.pub);
+    if (opt.format === "id") {
+      return computePqId(fields.pub);
+    }
+    return fields.pub;
+  }
+
+  async function encapsulatePq(peer) {
+    const peerPub = peer && typeof peer === "object" && peer.pub ? peer.pub : peer;
+    if (!isPqPub(peerPub)) {
+      throw new Error(
+        "ZEN.encapsulate requires a PQ or hybrid public key (hyb1... or pqd1...)",
+      );
+    }
+    const parsed = parsePqPub(peerPub);
+
+    if (parsed.curve === "hybrid") {
+      const ephPriv = await secp256k1.randomScalar();
+      const ephPt = secp256k1.publicFromPrivate(ephPriv);
+      const ephPub45 = secp256k1.pointToPub(ephPt);
+      const sharedPt = secp256k1.pointMultiply(ephPriv, parsed.secpPt);
+      if (!sharedPt) {
+        throw new Error("Could not derive shared secret");
+      }
+      const ssEcdh = secp256k1.compactPoint(sharedPt);
+      const { cipherText: kemCt, sharedSecret: ssPq } =
+        vendor.ml_kem768.encapsulate(parsed.kemPub);
+
+      const info = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|hybrid-kem-v1|"),
+          kemCt,
+          secp256k1.compactPoint(ephPt),
+          secp256k1.compactPoint(parsed.secpPt),
+          parsed.kemPub,
+        ),
+      );
+      const ss = await hkdfSha256(
+        secp256k1.concatBytes(ssPq, ssEcdh),
+        new Uint8Array(32),
+        info,
+        32,
+      );
+      return {
+        secret: base62.bufToB62Fixed(ss, 44),
+        capsule: "zkem1/hybrid/" + ephPub45 + "/" + bytesToB64u(kemCt),
+      };
+    }
+
+    const { cipherText: kemCt, sharedSecret: ssPq } =
+      vendor.ml_kem768.encapsulate(parsed.kemPub);
+    const info = await sha256Raw(
+      secp256k1.concatBytes(
+        shim.toBytes("ZEN|mlkem768-v1|"),
+        kemCt,
+        parsed.kemPub,
+      ),
+    );
+    const ss = await hkdfSha256(ssPq, new Uint8Array(32), info, 32);
+    return {
+      secret: base62.bufToB62Fixed(ss, 44),
+      capsule: "zkem1/ml-kem-768/" + bytesToB64u(kemCt),
+    };
+  }
+
+  async function decapsulatePq(capsule, pair) {
+    if (typeof capsule !== "string") {
+      throw new Error("Invalid PQ capsule format");
+    }
+    if (!pair || typeof pair !== "object" || !pair.priv || !isPqPriv(pair.priv)) {
+      throw new Error("ZEN.decapsulate requires a PQ or hybrid private keypair");
+    }
+    const exp = await expandPqPriv(pair.priv);
+
+    if (capsule.startsWith("zkem1/hybrid/")) {
+      if (exp.curve !== "hybrid") {
+        throw new Error("Capsule curve 'hybrid' does not match keypair curve");
+      }
+      const parts = capsule.split("/");
+      if (parts.length !== 4 || parts[0] !== "zkem1" || parts[1] !== "hybrid") {
+        throw new Error("Invalid PQ capsule format");
+      }
+      const ephPt = secp256k1.parsePub(parts[2]);
+      const kemCt = b64uToBytes(parts[3]);
+      if (kemCt.length !== KEM_CT_LEN) {
+        throw new Error("Invalid ML-KEM-768 ciphertext length");
+      }
+      const sharedPt = secp256k1.pointMultiply(exp.secpPriv, ephPt);
+      if (!sharedPt) {
+        throw new Error("Could not derive shared secret");
+      }
+      const ssEcdh = secp256k1.compactPoint(sharedPt);
+      const ssPq = vendor.ml_kem768.decapsulate(kemCt, exp.kemPriv);
+      const info = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|hybrid-kem-v1|"),
+          kemCt,
+          secp256k1.compactPoint(ephPt),
+          secp256k1.compactPoint(exp.secpPt),
+          exp.kemPub,
+        ),
+      );
+      const ss = await hkdfSha256(
+        secp256k1.concatBytes(ssPq, ssEcdh),
+        new Uint8Array(32),
+        info,
+        32,
+      );
+      return base62.bufToB62Fixed(ss, 44);
+    }
+
+    if (capsule.startsWith("zkem1/ml-kem-768/")) {
+      const parts = capsule.split("/");
+      if (
+        parts.length !== 3 ||
+        parts[0] !== "zkem1" ||
+        parts[1] !== "ml-kem-768"
+      ) {
+        throw new Error("Invalid PQ capsule format");
+      }
+      const kemCt = b64uToBytes(parts[2]);
+      if (kemCt.length !== KEM_CT_LEN) {
+        throw new Error("Invalid ML-KEM-768 ciphertext length");
+      }
+      const ssPq = vendor.ml_kem768.decapsulate(kemCt, exp.kemPriv);
+      const info = await sha256Raw(
+        secp256k1.concatBytes(
+          shim.toBytes("ZEN|mlkem768-v1|"),
+          kemCt,
+          exp.kemPub,
+        ),
+      );
+      const ss = await hkdfSha256(ssPq, new Uint8Array(32), info, 32);
+      return base62.bufToB62Fixed(ss, 44);
+    }
+
+    throw new Error("Invalid PQ capsule format");
+  }
+
+  async function extractHybridSecp(keyOrPair) {
+    if (typeof keyOrPair === "string") {
+      if (HYB_PUB_RE.test(keyOrPair)) {
+        return parsePqPub(keyOrPair).secpPubStr;
+      }
+      if (HYB_PRIV_RE.test(keyOrPair)) {
+        const exp = await expandPqPriv(keyOrPair, "hybrid");
+        return {
+          priv: secp256k1.scalarToString(exp.secpPriv),
+          pub: exp.secpPubStr,
+          curve: "secp256k1",
+        };
+      }
+      return keyOrPair;
+    }
+    if (keyOrPair && typeof keyOrPair === "object") {
+      if (keyOrPair.priv && HYB_PRIV_RE.test(keyOrPair.priv)) {
+        const exp = await expandPqPriv(keyOrPair.priv, "hybrid");
+        return {
+          priv: secp256k1.scalarToString(exp.secpPriv),
+          pub: exp.secpPubStr,
+          curve: "secp256k1",
+        };
+      }
+      if (keyOrPair.pub && HYB_PUB_RE.test(keyOrPair.pub)) {
+        return parsePqPub(keyOrPair.pub).secpPubStr;
+      }
+    }
+    return keyOrPair;
+  }
+
+  const pq = {
+    canonicalPqCurve,
+    isPqCurve,
+    isPqPub,
+    isPqPriv,
+    isPqId,
+    curveFromPqKey,
+    computePqId,
+    pubMatches,
+    parsePqPub,
+    generatePqPair,
+    signPq,
+    verifyPq,
+    recoverPq,
+    encapsulatePq,
+    decapsulatePq,
+    extractHybridSecp,
+  };
+
+
+  exp.default = pq;
+
+  exp.canonicalPqCurve = canonicalPqCurve;
+  exp.isPqCurve = isPqCurve;
+  exp.isPqPub = isPqPub;
+  exp.isPqPriv = isPqPriv;
+  exp.isPqId = isPqId;
+  exp.curveFromPqKey = curveFromPqKey;
+  exp.computePqId = computePqId;
+  exp.pubMatches = pubMatches;
+  exp.parsePqPub = parsePqPub;
+  exp.generatePqPair = generatePqPair;
+  exp.signPq = signPq;
+  exp.verifyPq = verifyPq;
+  exp.recoverPq = recoverPq;
+  exp.encapsulatePq = encapsulatePq;
+  exp.decapsulatePq = decapsulatePq;
+  exp.extractHybridSecp = extractHybridSecp;
+});
+
 defmod('./src/verify.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { isPqCurve, isPqPub, isPqId, verifyPq } = reqmod('./src/pq/index.js');
   async function verify(data, pair, cb, opt) {
     try {
       opt = opt || {};
@@ -2841,6 +3976,16 @@ defmod('./src/verify.js', function(module, exp){
       if (pair === false) {
         const raw = await c0.settings.parse(msg.m);
         return cbOk(cb, raw);
+      }
+      if (
+        isPqCurve(msg && msg.c) ||
+        (pair &&
+          (isPqCurve(pair.curve) ||
+            isPqPub((pair && pair.pub) || pair) ||
+            isPqId((pair && pair.pub) || pair)))
+      ) {
+        const out = await verifyPq(msg, pair);
+        return cbOk(cb, out);
       }
       const pub = pair && pair.pub ? pair.pub : pair;
       // Curve priority: embedded in signed data → pair.curve → opt.curve → secp256k1
@@ -3179,6 +4324,7 @@ defmod('./src/recover.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var applyFormat = reqmod('./src/format.js').default;
   var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { isPqCurve, recoverPq } = reqmod('./src/pq/index.js');
   // Parse a raw ECDSA signature for prehash mode.
   // Accepts: { r, s, v } object  OR  65-byte "0x..." hex string (r32 + s32 + v1).
   function parseRawSig(data) {
@@ -3229,6 +4375,10 @@ defmod('./src/recover.js', function(module, exp){
       // Original ZEN-format path: data is a ZEN signed string (base62 + embedded message).
       const c0 = crv();
       const msg = await c0.settings.parse(data);
+      if (msg && isPqCurve(msg.c)) {
+        const pub = await recoverPq(msg, opt);
+        return cbOk(cb, pub);
+      }
       if (!msg || msg.v === undefined || msg.v === null) {
         throw new Error("No recovery bit (v) in signature");
       }
@@ -3253,6 +4403,7 @@ defmod('./src/recover.js', function(module, exp){
 defmod('./src/sign.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var { cryptoErr } = reqmod('./src/err.js');
+  var { isPqCurve, isPqPriv, signPq } = reqmod('./src/pq/index.js');
   async function sign(data, pair, cb, opt) {
     try {
       opt = opt || {};
@@ -3261,6 +4412,10 @@ defmod('./src/sign.js', function(module, exp){
       }
       if (!pair || typeof pair === "function" || !pair.priv) {
         throw new Error("No signing key.");
+      }
+      if (isPqCurve(pair.curve) || isPqPriv(pair.priv)) {
+        const out = await signPq(data, pair, opt);
+        return crv().finalize(out, Object.assign({}, opt, { raw: true }), cb);
       }
       const c = crv(pair.curve);
       let msg, h;
@@ -3341,6 +4496,7 @@ defmod('./src/security.js', function(module, exp){
   var hash = reqmod('./src/hash.js').default;
   var sign = reqmod('./src/sign.js').default;
   var settings = reqmod('./src/settings.js').default;
+  var { isPqPub, computePqId, pubMatches } = reqmod('./src/pq/index.js');
   var u;
   var Zen = ZEN;
 
@@ -3429,7 +4585,11 @@ defmod('./src/security.js', function(module, exp){
     if ("@" === (s[0] || "")[0]) {
       return;
     }
-    if (/^[A-Za-z0-9]{44}[01]/.test(s)) {
+    var pqm = /^(hyb1\.[A-Za-z0-9]{44}[01]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|pqd1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(s);
+    if (pqm) {
+      return pqm[1];
+    }
+    if (/^[A-Za-z0-9]{44}[0123]/.test(s)) {
       return s.slice(0, 45);
     }
     var parts = s.split(/[^\w_-]/).slice(0, 2);
@@ -3728,7 +4888,7 @@ defmod('./src/security.js', function(module, exp){
     if (!certOk || !certificant || !pub) {
       return;
     }
-    return verify(certificate, pub, function (data) {
+    return verify(certificate, pub, async function (data) {
       if (
         u !== data &&
         u !== data.e &&
@@ -3737,13 +4897,20 @@ defmod('./src/security.js', function(module, exp){
       ) {
         return no("Certificate expired.");
       }
-      if (
-        u !== data &&
-        data.c &&
-        data.w &&
-        (data.c === certificant ||
-          (Array.isArray(data.c) && data.c.indexOf(certificant) > -1))
-      ) {
+      var certMatch = false;
+      if (u !== data && data.c && data.w) {
+        if (Array.isArray(data.c)) {
+          for (var ci = 0; ci < data.c.length; ci++) {
+            if (await pubMatches(data.c[ci], certificant)) {
+              certMatch = true;
+              break;
+            }
+          }
+        } else {
+          certMatch = await pubMatches(data.c, certificant);
+        }
+      }
+      if (certMatch) {
         var path =
           soul.indexOf("/") > -1
             ? soul.replace(soul.substring(0, soul.indexOf("/") + 1), "")
@@ -3985,18 +5152,26 @@ defmod('./src/security.js', function(module, exp){
       return no("Account not same!");
     }
 
+    var authSubject =
+      authenticator && typeof authenticator === "object" ? authenticator : upub;
+    var ownerAuthMatch =
+      ((user && user.is) || authenticator) &&
+      upub &&
+      !raw["~"] &&
+      (await pubMatches(pub, authSubject));
+
     if (
       ((user && user.is) || authenticator) &&
       upub &&
       !raw["~"] &&
-      (pub === upub || (pub !== upub && cert))
+      (ownerAuthMatch || (!ownerAuthMatch && cert))
     ) {
       check.auth(msg, no, authenticator, function (data) {
         if (!$expect(data)) {
           return;
         }
         $hash(data, function () {
-          if (pub !== upub && cert) {
+          if (!ownerAuthMatch && cert) {
             return check.$tag(msg, cert, upub, $verify, $next);
           }
           $next();
@@ -4006,7 +5181,11 @@ defmod('./src/security.js', function(module, exp){
     }
 
     settings.pack(msg.put, function (packed) {
-      recover(packed).then(function (signerPub) {
+      recover(packed).then(async function (signerPub) {
+        var ownerMatch = await pubMatches(pub, signerPub);
+        if (!ownerMatch && !(raw["+"] && raw["+"]["m"] && raw["+"]["s"])) {
+          return no("Unverified data.");
+        }
         verify(packed, signerPub, function (data) {
           data = settings.unpack(data);
           if (u === data) {
@@ -4054,11 +5233,20 @@ defmod('./src/security.js', function(module, exp){
       }
       var lsec = check.$zen(msg, user, leaf);
       var lauthenticator = lsec.authenticator,
-        lupub = lsec.upub || (lauthenticator || {}).pub;
+        lupub =
+          (lauthenticator &&
+            typeof lauthenticator === "object" &&
+            lauthenticator.id) ||
+          lsec.upub ||
+          (lauthenticator || {}).pub;
       if (!lauthenticator) {
         return no("Shard leaf requires authenticator.");
       }
-      if (lupub !== leaf) {
+      var leafSubject =
+        lauthenticator && typeof lauthenticator === "object"
+          ? lauthenticator
+          : lupub;
+      if (!(await pubMatches(leaf, leafSubject))) {
         return no("Shard leaf authenticator pub mismatch.");
       }
       check.auth(msg, no, lauthenticator, function (data) {
@@ -4083,9 +5271,17 @@ defmod('./src/security.js', function(module, exp){
       }
       var sec2 = check.$zen(msg, user);
       var authenticator2 = sec2.authenticator;
-      var authPub = sec2.upub || (authenticator2 || {}).pub;
+      var authPub =
+        (authenticator2 &&
+          typeof authenticator2 === "object" &&
+          authenticator2.id) ||
+        sec2.upub ||
+        (authenticator2 || {}).pub;
       if (!authenticator2) {
         return no("Shard intermediate requires authenticator.");
+      }
+      if (isPqPub(authPub)) {
+        authPub = await computePqId(authPub);
       }
       if ("string" !== typeof authPub || authPub.length !== check.$sh.pub) {
         return no("Invalid shard intermediate pub.");
@@ -4117,14 +5313,17 @@ defmod('./src/security.js', function(module, exp){
       return no("Invalid shard link target.");
     }
     settings.pack(msg.put, function (packed) {
-      recover(packed).then(function (signerPub) {
-        if ("string" !== typeof signerPub || signerPub.length !== check.$sh.pub) {
+      recover(packed).then(async function (signerPub) {
+        var signerId = isPqPub(signerPub)
+          ? await computePqId(signerPub)
+          : signerPub;
+        if ("string" !== typeof signerId || signerId.length !== check.$sh.pub) {
           return no("Invalid shard intermediate pub.");
         }
-        if (settings.pub("~" + signerPub) !== signerPub) {
+        if (settings.pub("~" + signerId) !== signerId) {
           return no("Invalid shard intermediate pub format.");
         }
-        if (0 !== signerPub.indexOf(prefix)) {
+        if (0 !== signerId.indexOf(prefix)) {
           return no("Shard pub prefix mismatch.");
         }
         verify(packed, signerPub, function (data) {
@@ -5219,6 +6418,7 @@ defmod('./src/pair.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var applyFormat = reqmod('./src/format.js').default;
   var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { canonicalPqCurve, curveFromPqKey, generatePqPair } = reqmod('./src/pq/index.js');
   async function derivepriv(c, priv, seed, label) {
     for (let i = 0; i < 100; i++) {
       const off = await c.hashToScalar(seed, label + (i ? i : ""));
@@ -5244,6 +6444,15 @@ defmod('./src/pair.js', function(module, exp){
   async function pair(cb, opt) {
     try {
       opt = opt || {};
+      const pqCurve =
+        canonicalPqCurve(opt.curve) ||
+        (!opt.curve &&
+          ((opt.priv && curveFromPqKey(opt.priv)) ||
+            (opt.pub && curveFromPqKey(opt.pub))));
+      if (pqCurve) {
+        const out = await generatePqPair(pqCurve, opt);
+        return cbOk(cb, out);
+      }
       const curveName = opt.curve || "secp256k1";
       const c = crv(curveName);
       if (opt.curve && c.curve !== curveName && curveName !== "secp256r1") {
@@ -5322,24 +6531,53 @@ defmod('./src/pair.js', function(module, exp){
 defmod('./src/encrypt.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var { cryptoErr } = reqmod('./src/err.js');
+  var { isPqPub, isPqPriv, encapsulatePq } = reqmod('./src/pq/index.js');
   async function encrypt(data, pair, cb, opt) {
     try {
       opt = opt || {};
+      if (data === undefined) {
+        throw new Error("`undefined` not allowed.");
+      }
       const c = crv((pair && typeof pair === "object" && pair.curve) || "secp256k1");
+      const targetPub =
+        pair && typeof pair === "object" ? (!pair.priv && pair.pub) : pair;
+      if (isPqPub(targetPub)) {
+        const { secret: kemSecret, capsule } = await encapsulatePq(targetPub);
+        const message =
+          typeof data === "string" ? data : await c.shim.stringify(data);
+        const rand = { s: c.shim.random(9), iv: c.shim.random(15) };
+        const aes = await c.aeskey(kemSecret, rand.s, opt);
+        const ct = await c.shim.subtle.encrypt(
+          {
+            name: opt.name || "AES-GCM",
+            iv: new Uint8Array(rand.iv),
+          },
+          aes,
+          new c.shim.TextEncoder().encode(message),
+        );
+        const innerOut =
+          c.base62.bufToB62Ct(new Uint8Array(ct)) +
+          "." +
+          c.base62.bufToB62Fixed(rand.iv, c.base62.IV_B62_LEN) +
+          "." +
+          c.base62.bufToB62Fixed(rand.s, c.base62.S_B62_LEN);
+        return c.finalize(
+          "zenc1/" + capsule + ":" + innerOut,
+          Object.assign({}, opt, { raw: true }),
+          cb,
+        );
+      }
       // Normalize pair.priv to canonical base62 so that different format
       // representations of the same scalar (zen, evm) produce the same key.
-      // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF).
+      // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF or PQ priv).
       const rawKey = (pair && pair.priv) || pair;
       let key = rawKey;
-      if (pair && pair.priv) {
+      if (pair && pair.priv && !isPqPriv(pair.priv)) {
         try {
           key = c.scalarToString(c.parseScalar(pair.priv, "Encryption key"));
         } catch (_) {
           key = pair.priv;
         }
-      }
-      if (data === undefined) {
-        throw new Error("`undefined` not allowed.");
       }
       if (!key) {
         throw new Error("No encryption key.");
@@ -5377,27 +6615,36 @@ defmod('./src/encrypt.js', function(module, exp){
 defmod('./src/decrypt.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { isPqPriv, decapsulatePq } = reqmod('./src/pq/index.js');
   async function decrypt(data, pair, cb, opt) {
     try {
       opt = opt || {};
       const c = crv((pair && typeof pair === "object" && pair.curve) || "secp256k1");
-      // Normalize pair.priv to canonical base62 so that different format
-      // representations of the same scalar (zen, evm) can decrypt each other.
-      // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF).
-      const rawKey = (pair && pair.priv) || pair;
-      let key = rawKey;
-      if (pair && pair.priv) {
-        try {
-          key = c.scalarToString(c.parseScalar(pair.priv, "Decryption key"));
-        } catch (_) {
-          key = pair.priv;
+      const parsed = await c.settings.parse(data);
+      let key;
+      if (parsed && parsed._enc === "zenc1") {
+        key = await decapsulatePq(parsed.capsule, pair);
+      } else {
+        // Normalize pair.priv to canonical base62 so that different format
+        // representations of the same scalar (zen, evm) can decrypt each other.
+        // Falls back to raw string for formats parseScalar can't handle (e.g. BTC WIF or PQ priv).
+        const rawKey = (pair && pair.priv) || pair;
+        key = rawKey;
+        if (pair && pair.priv && !isPqPriv(pair.priv)) {
+          try {
+            key = c.scalarToString(c.parseScalar(pair.priv, "Decryption key"));
+          } catch (_) {
+            key = pair.priv;
+          }
         }
       }
       if (!key) {
         throw new Error("No decryption key.");
       }
-      const parsed = await c.settings.parse(data);
-      const enc = parsed._enc || opt.encode || "base64";
+      const enc =
+        parsed._enc === "zenc1"
+          ? "base62"
+          : parsed._enc || opt.encode || "base64";
       let salt, iv, ct;
       if (enc === "base62") {
         salt = c.shim.Buffer.from(c.base62.b62ToBuf(parsed.s, 9));
@@ -5436,15 +6683,45 @@ defmod('./src/decrypt.js', function(module, exp){
 defmod('./src/secret.js', function(module, exp){
   var crv = reqmod('./src/curves.js').default;
   var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var {
+    canonicalPqCurve,
+    isPqPub,
+    isPqPriv,
+    extractHybridSecp,
+  } = reqmod('./src/pq/index.js');
   async function secret(peer, pair, cb, opt) {
     try {
       opt = opt || {};
-      const privKey = (pair && pair.priv) || null;
+      let privKey = (pair && pair.priv) || null;
       if (!pair || !privKey) {
         throw new Error("No secret mix.");
       }
-      const c = crv(pair.curve);
-      const peerPub = (peer && peer.pub) || peer;
+      let peerPub = (peer && peer.pub) || peer;
+      if (
+        canonicalPqCurve(pair.curve) === "ml-dsa-65" ||
+        (typeof privKey === "string" && privKey.startsWith("pqd1.")) ||
+        (typeof peerPub === "string" && peerPub.startsWith("pqd1."))
+      ) {
+        throw new Error(
+          "Pure PQ keys require KEM key exchange: use ZEN.encapsulate(peer) and ZEN.decapsulate(capsule, pair)",
+        );
+      }
+      let curveName = pair.curve;
+      if (
+        canonicalPqCurve(pair.curve) === "hybrid" ||
+        isPqPriv(privKey) ||
+        isPqPub(peerPub)
+      ) {
+        if (isPqPriv(privKey)) {
+          const extracted = await extractHybridSecp(pair);
+          privKey = extracted.priv;
+          curveName = "secp256k1";
+        }
+        if (isPqPub(peerPub)) {
+          peerPub = await extractHybridSecp(peerPub);
+        }
+      }
+      const c = crv(curveName);
       const pt = c.parsePub(peerPub);
       const priv = c.parseScalar(privKey, "Signing key");
       const shared = c.pointMultiply(priv, pt);
@@ -5463,6 +6740,50 @@ defmod('./src/secret.js', function(module, exp){
   exp.default = secret;
 
   exp.secret = secret;
+});
+
+defmod('./src/encapsulate.js', function(module, exp){
+  var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { encapsulatePq } = reqmod('./src/pq/index.js');
+  async function encapsulate(peer, cb, opt) {
+    try {
+      if (typeof cb === "object" && cb !== null && opt === undefined) {
+        opt = cb;
+        cb = undefined;
+      }
+      const res = await encapsulatePq(peer, opt);
+      return cbOk(cb, res);
+    } catch (e) {
+      return cryptoErr(e, cb);
+    }
+  }
+
+
+  exp.default = encapsulate;
+
+  exp.encapsulate = encapsulate;
+});
+
+defmod('./src/decapsulate.js', function(module, exp){
+  var { cryptoErr, cbOk } = reqmod('./src/err.js');
+  var { decapsulatePq } = reqmod('./src/pq/index.js');
+  async function decapsulate(capsule, pair, cb, opt) {
+    try {
+      if (typeof cb === "object" && cb !== null && opt === undefined) {
+        opt = cb;
+        cb = undefined;
+      }
+      const res = await decapsulatePq(capsule, pair, opt);
+      return cbOk(cb, res);
+    } catch (e) {
+      return cryptoErr(e, cb);
+    }
+  }
+
+
+  exp.default = decapsulate;
+
+  exp.decapsulate = decapsulate;
 });
 
 defmod('./src/certify.js', function(module, exp){
@@ -7785,6 +9106,7 @@ defmod('./src/meta.js', function(module, exp){
   var ZEN = reqmod('./src/root.js').default;
   var settings = reqmod('./src/settings.js').default;
   var recover = reqmod('./src/recover.js').default;
+  var { isPqPub } = reqmod('./src/pq/index.js');
   var u;
   var Zen = ZEN;
 
@@ -7837,7 +9159,10 @@ defmod('./src/meta.js', function(module, exp){
       // (45-char base62 ending in 0|1).  Tilde-shard souls like ~as/df/gh return
       // a path fragment from settings.pub() which is NOT a real pub key — reject those.
       var rawPub = settings.pub(soul);
-      var pub = (rawPub && /^[A-Za-z0-9]{44}[01]/.test(rawPub)) ? rawPub : null;
+      var pub =
+        rawPub && (/^[A-Za-z0-9]{44}[0123]$/.test(rawPub) || isPqPub(rawPub))
+          ? rawPub
+          : null;
 
       var done = function (resolvedPub) {
         cb.call(zen, {
@@ -10147,6 +11472,8 @@ defmod('./src/index.js', function(module, exp){
   var encrypt = reqmod('./src/encrypt.js').default;
   var decrypt = reqmod('./src/decrypt.js').default;
   var secret = reqmod('./src/secret.js').default;
+  var encapsulate = reqmod('./src/encapsulate.js').default;
+  var decapsulate = reqmod('./src/decapsulate.js').default;
   var shim = reqmod('./src/shim.js').default;
   var hash = reqmod('./src/hash.js').default;
   var certify = reqmod('./src/certify.js').default;
@@ -10314,6 +11641,12 @@ defmod('./src/index.js', function(module, exp){
     static secret(...args) {
       return secret(...args);
     }
+    static encapsulate(...args) {
+      return encapsulate(...args);
+    }
+    static decapsulate(...args) {
+      return decapsulate(...args);
+    }
     static hash(...args) {
       return hash(...args);
     }
@@ -10363,6 +11696,12 @@ defmod('./src/index.js', function(module, exp){
     }
     secret(...args) {
       return this.constructor.secret(...args);
+    }
+    encapsulate(...args) {
+      return this.constructor.encapsulate(...args);
+    }
+    decapsulate(...args) {
+      return this.constructor.decapsulate(...args);
     }
     hash(...args) {
       return this.constructor.hash(...args);

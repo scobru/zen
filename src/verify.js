@@ -1,5 +1,6 @@
 import crv from "./curves.js";
 import { cryptoErr, cbOk } from "./err.js";
+import { isPqCurve, isPqPub, isPqId, verifyPq } from "./pq/index.js";
 
 async function verify(data, pair, cb, opt) {
   try {
@@ -9,6 +10,16 @@ async function verify(data, pair, cb, opt) {
     if (pair === false) {
       const raw = await c0.settings.parse(msg.m);
       return cbOk(cb, raw);
+    }
+    if (
+      isPqCurve(msg && msg.c) ||
+      (pair &&
+        (isPqCurve(pair.curve) ||
+          isPqPub((pair && pair.pub) || pair) ||
+          isPqId((pair && pair.pub) || pair)))
+    ) {
+      const out = await verifyPq(msg, pair);
+      return cbOk(cb, out);
     }
     const pub = pair && pair.pub ? pair.pub : pair;
     // Curve priority: embedded in signed data → pair.curve → opt.curve → secp256k1

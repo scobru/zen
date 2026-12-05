@@ -1,6 +1,7 @@
 import crv from "./curves.js";
 import applyFormat from "./format.js";
 import { cryptoErr, cbOk } from "./err.js";
+import { isPqCurve, recoverPq } from "./pq/index.js";
 
 // Parse a raw ECDSA signature for prehash mode.
 // Accepts: { r, s, v } object  OR  65-byte "0x..." hex string (r32 + s32 + v1).
@@ -52,6 +53,10 @@ async function recover(data, cb, opt) {
     // Original ZEN-format path: data is a ZEN signed string (base62 + embedded message).
     const c0 = crv();
     const msg = await c0.settings.parse(data);
+    if (msg && isPqCurve(msg.c)) {
+      const pub = await recoverPq(msg, opt);
+      return cbOk(cb, pub);
+    }
     if (!msg || msg.v === undefined || msg.v === null) {
       throw new Error("No recovery bit (v) in signature");
     }

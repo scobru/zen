@@ -1,6 +1,7 @@
 import ZEN from "./root.js";
 import settings from "./settings.js";
 import recover from "./recover.js";
+import { isPqPub } from "./pq/index.js";
 
 var u;
 var Zen = ZEN;
@@ -54,7 +55,10 @@ Zen.chain.meta = function (cb, opt) {
     // (45-char base62 ending in 0|1).  Tilde-shard souls like ~as/df/gh return
     // a path fragment from settings.pub() which is NOT a real pub key — reject those.
     var rawPub = settings.pub(soul);
-    var pub = (rawPub && /^[A-Za-z0-9]{44}[01]/.test(rawPub)) ? rawPub : null;
+    var pub =
+      rawPub && (/^[A-Za-z0-9]{44}[0123]$/.test(rawPub) || isPqPub(rawPub))
+        ? rawPub
+        : null;
 
     var done = function (resolvedPub) {
       cb.call(zen, {

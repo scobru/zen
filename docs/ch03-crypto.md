@@ -533,3 +533,55 @@ ZEN.security.opt === ZEN.opt  // true
 | `secret(pub, pair)` | Key exchange | `pair.priv` + `pub` |
 | `certify(cert, policy, auth)` | Delegation | `auth.priv` |
 | `hash(data)` | Fingerprint | none (deterministic) |
+| `encapsulate(pub)` | Post-quantum KEM | recipient's `pub` (`hyb1...` / `pqd1...`) |
+| `decapsulate(capsule, pair)` | Post-quantum KEM | own `pair.priv` |
+
+---
+
+## 3.16 Post-Quantum & Hybrid Cryptography (`hybrid` / `ml-dsa-65`)
+
+ZEN supports NIST-standardized post-quantum cryptography in both **Hybrid** mode (classical `secp256k1` combined with `ML-DSA-65` + `ML-KEM-768`) and **Pure PQ** mode (`ML-DSA-65` + `ML-KEM-768`):
+
+```js
+// Recommended: hybrid (secp256k1 + ML-DSA-65 + ML-KEM-768)
+const alice = await ZEN.pair(null, { curve: "hybrid" });
+// alice.pub     → "hyb1.<secpPub45>.<dsaPubB64u>.<kemPubB64u>"
+// alice.priv    → "hyb1.<secpPrivB64u>.<dsaSeedB64u>.<kemSeedB64u>"
+// alice.id      → 45-char base62 quantum-resistant fingerprint (ends in "2")
+// alice.address → 0x... EIP-55 address
+
+// Pure post-quantum (ML-DSA-65 + ML-KEM-768)
+const pqOnly = await ZEN.pair(null, { curve: "ml-dsa-65" });
+// pqOnly.id     → 45-char base62 fingerprint (ends in "3")
+```
+
+### Hybrid / PQ Signing & Verification
+
+`ZEN.sign`, `ZEN.verify`, `ZEN.recover`, and `ZEN.certify` work identically with `hybrid` and `ml-dsa-65` pairs. In `hybrid` mode, **both** the `secp256k1` and `ML-DSA-65` signatures must validate:
+
+```js
+const sig = await ZEN.sign("hello post-quantum", alice);
+const pub = await ZEN.recover(sig);                         // full alice.pub
+const id  = await ZEN.recover(sig, null, { format: "id" }); // 45-char alice.id
+const ok  = await ZEN.verify(sig, alice.pub);               // or alice.id
+```
+
+### KEM Key Encapsulation & Sealed Encryption
+
+```js
+// Ephemeral KEM key exchange
+const { secret, capsule } = await ZEN.encapsulate(bob.pub);
+const sameSecret = await ZEN.decapsulate(capsule, bob);
+
+// One-shot sealed public-key encryption (ephemeral KEM + AES-256-GCM)
+const sealed = await ZEN.encrypt({ secret: "message" }, bob.pub);
+const plain  = await ZEN.decrypt(sealed, bob);
+```
+
+### Authenticated Graph (`~id` / `~pub`)
+
+Because PQ public keys are multi-kilobyte strings, PQ pairs expose a 45-character alphanumeric `pair.id` compatible with `~id` user graphs and `~/...` sharded namespaces:
+
+```js
+await zen.get("~" + alice.id).get("profile").put("hello", null, { authenticator: alice });
+```

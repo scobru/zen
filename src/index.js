@@ -6,6 +6,8 @@ import verify from "./verify.js";
 import encrypt from "./encrypt.js";
 import decrypt from "./decrypt.js";
 import secret from "./secret.js";
+import encapsulate from "./encapsulate.js";
+import decapsulate from "./decapsulate.js";
 import shim from "./shim.js";
 import hash from "./hash.js";
 import certify from "./certify.js";
@@ -174,6 +176,12 @@ class ZEN {
   static secret(...args) {
     return secret(...args);
   }
+  static encapsulate(...args) {
+    return encapsulate(...args);
+  }
+  static decapsulate(...args) {
+    return decapsulate(...args);
+  }
   static hash(...args) {
     return hash(...args);
   }
@@ -223,6 +231,12 @@ class ZEN {
   }
   secret(...args) {
     return this.constructor.secret(...args);
+  }
+  encapsulate(...args) {
+    return this.constructor.encapsulate(...args);
+  }
+  decapsulate(...args) {
+    return this.constructor.decapsulate(...args);
   }
   hash(...args) {
     return this.constructor.hash(...args);

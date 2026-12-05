@@ -4,6 +4,7 @@ import recover from "./recover.js";
 import hash from "./hash.js";
 import sign from "./sign.js";
 import settings from "./settings.js";
+import { isPqPub, computePqId, pubMatches } from "./pq/index.js";
 
 var u;
 var Zen = ZEN;
@@ -93,7 +94,11 @@ settings.pub = function (s) {
   if ("@" === (s[0] || "")[0]) {
     return;
   }
-  if (/^[A-Za-z0-9]{44}[01]/.test(s)) {
+  var pqm = /^(hyb1\.[A-Za-z0-9]{44}[01]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|pqd1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(s);
+  if (pqm) {
+    return pqm[1];
+  }
+  if (/^[A-Za-z0-9]{44}[0123]/.test(s)) {
     return s.slice(0, 45);
   }
   var parts = s.split(/[^\w_-]/).slice(0, 2);
@@ -392,7 +397,7 @@ check.$vfy = function (
   if (!certOk || !certificant || !pub) {
     return;
   }
-  return verify(certificate, pub, function (data) {
+  return verify(certificate, pub, async function (data) {
     if (
       u !== data &&
       u !== data.e &&
@@ -401,13 +406,20 @@ check.$vfy = function (
     ) {
       return no("Certificate expired.");
     }
-    if (
-      u !== data &&
-      data.c &&
-      data.w &&
-      (data.c === certificant ||
-        (Array.isArray(data.c) && data.c.indexOf(certificant) > -1))
-    ) {
+    var certMatch = false;
+    if (u !== data && data.c && data.w) {
+      if (Array.isArray(data.c)) {
+        for (var ci = 0; ci < data.c.length; ci++) {
+          if (await pubMatches(data.c[ci], certificant)) {
+            certMatch = true;
+            break;
+          }
+        }
+      } else {
+        certMatch = await pubMatches(data.c, certificant);
+      }
+    }
+    if (certMatch) {
       var path =
         soul.indexOf("/") > -1
           ? soul.replace(soul.substring(0, soul.indexOf("/") + 1), "")
@@ -649,18 +661,26 @@ check.pub = async function (eve, msg, val, key, soul, at, no, user, pub, conf) {
     return no("Account not same!");
   }
 
+  var authSubject =
+    authenticator && typeof authenticator === "object" ? authenticator : upub;
+  var ownerAuthMatch =
+    ((user && user.is) || authenticator) &&
+    upub &&
+    !raw["~"] &&
+    (await pubMatches(pub, authSubject));
+
   if (
     ((user && user.is) || authenticator) &&
     upub &&
     !raw["~"] &&
-    (pub === upub || (pub !== upub && cert))
+    (ownerAuthMatch || (!ownerAuthMatch && cert))
   ) {
     check.auth(msg, no, authenticator, function (data) {
       if (!$expect(data)) {
         return;
       }
       $hash(data, function () {
-        if (pub !== upub && cert) {
+        if (!ownerAuthMatch && cert) {
           return check.$tag(msg, cert, upub, $verify, $next);
         }
         $next();
@@ -670,7 +690,11 @@ check.pub = async function (eve, msg, val, key, soul, at, no, user, pub, conf) {
   }
 
   settings.pack(msg.put, function (packed) {
-    recover(packed).then(function (signerPub) {
+    recover(packed).then(async function (signerPub) {
+      var ownerMatch = await pubMatches(pub, signerPub);
+      if (!ownerMatch && !(raw["+"] && raw["+"]["m"] && raw["+"]["s"])) {
+        return no("Unverified data.");
+      }
       verify(packed, signerPub, function (data) {
         data = settings.unpack(data);
         if (u === data) {
@@ -718,11 +742,20 @@ check.shard = async function (eve, msg, val, key, soul, at, no, user) {
     }
     var lsec = check.$zen(msg, user, leaf);
     var lauthenticator = lsec.authenticator,
-      lupub = lsec.upub || (lauthenticator || {}).pub;
+      lupub =
+        (lauthenticator &&
+          typeof lauthenticator === "object" &&
+          lauthenticator.id) ||
+        lsec.upub ||
+        (lauthenticator || {}).pub;
     if (!lauthenticator) {
       return no("Shard leaf requires authenticator.");
     }
-    if (lupub !== leaf) {
+    var leafSubject =
+      lauthenticator && typeof lauthenticator === "object"
+        ? lauthenticator
+        : lupub;
+    if (!(await pubMatches(leaf, leafSubject))) {
       return no("Shard leaf authenticator pub mismatch.");
     }
     check.auth(msg, no, lauthenticator, function (data) {
@@ -747,9 +780,17 @@ check.shard = async function (eve, msg, val, key, soul, at, no, user) {
     }
     var sec2 = check.$zen(msg, user);
     var authenticator2 = sec2.authenticator;
-    var authPub = sec2.upub || (authenticator2 || {}).pub;
+    var authPub =
+      (authenticator2 &&
+        typeof authenticator2 === "object" &&
+        authenticator2.id) ||
+      sec2.upub ||
+      (authenticator2 || {}).pub;
     if (!authenticator2) {
       return no("Shard intermediate requires authenticator.");
+    }
+    if (isPqPub(authPub)) {
+      authPub = await computePqId(authPub);
     }
     if ("string" !== typeof authPub || authPub.length !== check.$sh.pub) {
       return no("Invalid shard intermediate pub.");
@@ -781,14 +822,17 @@ check.shard = async function (eve, msg, val, key, soul, at, no, user) {
     return no("Invalid shard link target.");
   }
   settings.pack(msg.put, function (packed) {
-    recover(packed).then(function (signerPub) {
-      if ("string" !== typeof signerPub || signerPub.length !== check.$sh.pub) {
+    recover(packed).then(async function (signerPub) {
+      var signerId = isPqPub(signerPub)
+        ? await computePqId(signerPub)
+        : signerPub;
+      if ("string" !== typeof signerId || signerId.length !== check.$sh.pub) {
         return no("Invalid shard intermediate pub.");
       }
-      if (settings.pub("~" + signerPub) !== signerPub) {
+      if (settings.pub("~" + signerId) !== signerId) {
         return no("Invalid shard intermediate pub format.");
       }
-      if (0 !== signerPub.indexOf(prefix)) {
+      if (0 !== signerId.indexOf(prefix)) {
         return no("Shard pub prefix mismatch.");
       }
       verify(packed, signerPub, function (data) {
